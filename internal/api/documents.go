@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -35,12 +34,8 @@ func decodeDocument(w http.ResponseWriter, r *http.Request) (domain.Document, er
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	var req writeDocumentRequest
-	var mbe *http.MaxBytesError
 	if err := dec.Decode(&req); err != nil {
-		if errors.As(err, &mbe) {
-			return domain.Document{}, fmt.Errorf("request body too large: %w", err)
-		}
-		return domain.Document{}, fmt.Errorf("invalid JSON body: %v: %w", err, domain.ErrValidation)
+		return domain.Document{}, fmt.Errorf("invalid JSON body: %w: %w", err, domain.ErrValidation)
 	}
 	return domain.NewDocument(req.Title, req.Content, req.Tags)
 }
