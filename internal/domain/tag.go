@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // MaxTagLength is the maximum permitted length of a normalized flat keyword tag.
@@ -12,24 +13,38 @@ const MaxTagLength = 63
 // Tag is a normalized, validated flat keyword tag (lowercase ASCII letters, digits, hyphens).
 type Tag string
 
-// ParseTag trims whitespace, lowercases, and validates a single flat keyword tag.
+// ParseTag trims whitespace, lowercases ASCII letters, and validates a single flat keyword tag.
 func ParseTag(raw string) (Tag, error) {
-	normalized := strings.ToLower(strings.TrimSpace(raw))
-	if normalized == "" {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return "", fmt.Errorf("tag must not be empty: %w", ErrValidation)
 	}
-	if len(normalized) > MaxTagLength {
-		return "", fmt.Errorf("tag %q exceeds max length %d: %w", normalized, MaxTagLength, ErrValidation)
+	if len(trimmed) > MaxTagLength {
+		return "", fmt.Errorf("tag exceeds max length %d: %w", MaxTagLength, ErrValidation)
 	}
-	if normalized[0] == '-' || normalized[len(normalized)-1] == '-' {
-		return "", fmt.Errorf("tag %q must not start or end with a hyphen: %w", normalized, ErrValidation)
+	if trimmed[0] == '-' || trimmed[len(trimmed)-1] == '-' {
+		return "", fmt.Errorf("tag must not start or end with a hyphen: %w", ErrValidation)
 	}
-	for i := 0; i < len(normalized); i++ {
-		if !isValidTagByte(normalized[i]) {
-			return "", fmt.Errorf("tag %q contains invalid character %q: %w", normalized, normalized[i], ErrValidation)
+
+	var buf []byte
+	for i := 0; i < len(trimmed); i++ {
+		b := trimmed[i]
+		if b >= 'A' && b <= 'Z' {
+			if buf == nil {
+				buf = []byte(trimmed)
+			}
+			buf[i] = b + ('a' - 'A')
+			continue
+		}
+		if !isValidTagByte(b) {
+			r, _ := utf8.DecodeRuneInString(trimmed[i:])
+			return "", fmt.Errorf("tag contains invalid character %q: %w", r, ErrValidation)
 		}
 	}
-	return Tag(normalized), nil
+	if buf != nil {
+		return Tag(buf), nil
+	}
+	return Tag(trimmed), nil
 }
 
 func isValidTagByte(b byte) bool {
