@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -23,6 +24,7 @@ const (
 	writeTimeout      = 10 * time.Second
 	idleTimeout       = 60 * time.Second
 	shutdownTimeout   = 10 * time.Second
+	healthzResponse   = `{"status":"ok"}`
 )
 
 func main() {
@@ -71,10 +73,13 @@ func parsePort(lookupEnv func(string) (string, bool)) (int, error) {
 
 func newMux(logger *slog.Logger) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		if _, err := w.Write([]byte(`{"status":"ok"}`)); err != nil {
+		if r.Method == http.MethodHead {
+			return
+		}
+		if _, err := io.WriteString(w, healthzResponse); err != nil {
 			logger.Warn("failed to write healthz response", slog.String("error", err.Error()))
 		}
 	})
@@ -85,6 +90,7 @@ func newServer(addr string, logger *slog.Logger) *http.Server {
 	return &http.Server{
 		Addr:              addr,
 		Handler:           newMux(logger),
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
@@ -114,9 +120,12 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, logger *slog.
 		defer cancel()
 
 		shutdownErr := srv.Shutdown(shutdownCtx)
+		if shutdownErr != nil {
+			_ = srv.Close()
+		}
 		serveErr := <-errCh
 		if shutdownErr != nil {
-			return fmt.Errorf("graceful shutdown failed: %w", shutdownErr)
+			return errors.Join(fmt.Errorf("graceful shutdown failed: %w", shutdownErr), serveErr)
 		}
 		if serveErr != nil {
 			return serveErr
