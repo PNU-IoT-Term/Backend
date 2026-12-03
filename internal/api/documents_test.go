@@ -136,6 +136,9 @@ func TestListDocuments(t *testing.T) {
 		{name: "no filter lists all", query: "", metas: metas, wantCode: http.StatusOK, wantCalled: true},
 		{name: "tags filter is normalized", query: "?tags=Timeout,DB", metas: metas, wantCode: http.StatusOK, wantSel: []domain.Tag{"db", "timeout"}, wantCalled: true},
 		{name: "invalid tags filter returns 400 without store call", query: "?tags=db,,timeout", wantCode: http.StatusBadRequest},
+		{name: "repeated tags params are merged", query: "?tags=Timeout&tags=db", metas: metas, wantCode: http.StatusOK, wantSel: []domain.Tag{"db", "timeout"}, wantCalled: true},
+		{name: "repeated and comma-separated tags are merged", query: "?tags=db,api&tags=timeout", metas: metas, wantCode: http.StatusOK, wantSel: []domain.Tag{"api", "db", "timeout"}, wantCalled: true},
+		{name: "empty repeated tags param returns 400 without store call", query: "?tags=db&tags=", wantCode: http.StatusBadRequest},
 		{name: "nil result encodes as empty array", query: "", metas: nil, wantCode: http.StatusOK, wantBody: "[]", wantCalled: true},
 		{name: "store error returns 500", query: "", storeErr: errors.New("boom"), wantCode: http.StatusInternalServerError, wantCalled: true},
 	}

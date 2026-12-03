@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/PNU-IoT-Term/Backend/internal/domain"
 )
@@ -59,9 +60,10 @@ func GetDocument(rd Reader, logger *slog.Logger) http.HandlerFunc {
 }
 
 // ListDocuments handles GET /api/v1/documents?tags=a,b (AND filter).
+// Repeated params (?tags=a&tags=b) are merged into the same AND filter.
 func ListDocuments(rd Reader, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query().Get("tags")
+		query := strings.Join(r.URL.Query()["tags"], ",")
 		sel, err := domain.ParseTagSelector(query)
 		if err != nil {
 			writeError(w, logger, err)
