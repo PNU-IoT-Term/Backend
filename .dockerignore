@@ -1,0 +1,26 @@
+# Version control & GitHub metadata
+.git
+.gitignore
+.github
+
+# Documentation
+README.md
+**/*.md
+
+# Container build metadata
+Dockerfile
+.dockerignore
+
+# Go tests & coverage artifacts (not needed for production binary build)
+*_test.go
+**/*_test.go
+coverage.out
+*.out
+
+# Local SQLite database & temporary files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+tmp/
