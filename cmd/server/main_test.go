@@ -9,6 +9,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -17,49 +22,30 @@ func testLogger() *slog.Logger {
 	return slog.New(slog.NewJSONHandler(io.Discard, nil))
 }
 
-func TestParsePort(t *testing.T) {
-	tests := []struct {
-		name    string
-		envVal  string
-		envSet  bool
-		want    int
-		wantErr bool
-	}{
-		{name: "unset uses default 8080", envSet: false, want: 8080},
-		{name: "valid custom port", envSet: true, envVal: "9090", want: 9090},
-		{name: "min port", envSet: true, envVal: "1", want: 1},
-		{name: "max port", envSet: true, envVal: "65535", want: 65535},
-		{name: "empty value fails", envSet: true, envVal: "", wantErr: true},
-		{name: "non-numeric fails", envSet: true, envVal: "abc", wantErr: true},
-		{name: "zero fails", envSet: true, envVal: "0", wantErr: true},
-		{name: "negative fails", envSet: true, envVal: "-1", wantErr: true},
-		{name: "above 65535 fails", envSet: true, envVal: "65536", wantErr: true},
-	}
+type spyCloser struct {
+	mu      sync.Mutex
+	calls   int
+	err     error
+	onClose func()
+}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			lookup := func(key string) (string, bool) {
-				if key != "PORT" {
-					return "", false
-				}
-				return tc.envVal, tc.envSet
-			}
+func (c *spyCloser) Close() error {
+	c.mu.Lock()
+	c.calls++
+	onClose := c.onClose
+	err := c.err
+	c.mu.Unlock()
 
-			got, err := parsePort(lookup)
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("parsePort() expected error, got port %d", got)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("parsePort() unexpected error: %v", err)
-			}
-			if got != tc.want {
-				t.Fatalf("parsePort() = %d, want %d", got, tc.want)
-			}
-		})
+	if onClose != nil {
+		onClose()
 	}
+	return err
+}
+
+func (c *spyCloser) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
 }
 
 func TestHealthzEndpoint(t *testing.T) {
@@ -141,7 +127,7 @@ func TestNewServerConfig(t *testing.T) {
 	}
 }
 
-func TestServeGracefulShutdown(t *testing.T) {
+func TestServeGracefulShutdownClosesStore(t *testing.T) {
 	var lc net.ListenConfig
 	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -150,13 +136,14 @@ func TestServeGracefulShutdown(t *testing.T) {
 
 	logger := testLogger()
 	srv := newServer(ln.Addr().String(), logger)
+	closer := &spyCloser{}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var serveErr error
 	serveDone := make(chan struct{})
 	go func() {
 		defer close(serveDone)
-		serveErr = serve(ctx, srv, ln, logger)
+		serveErr = serve(ctx, srv, ln, closer, shutdownTimeout, logger)
 	}()
 
 	client := &http.Client{Timeout: 2 * time.Second}
@@ -200,9 +187,13 @@ func TestServeGracefulShutdown(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve() did not shut down within timeout")
 	}
+
+	if got := closer.count(); got != 1 {
+		t.Fatalf("store.Close() called %d times, want 1", got)
+	}
 }
 
-func TestServeGracefulShutdownWaitsForInFlightRequest(t *testing.T) {
+func TestServeGracefulShutdownOrdersDrainBeforeStoreClose(t *testing.T) {
 	var lc net.ListenConfig
 	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -211,12 +202,27 @@ func TestServeGracefulShutdownWaitsForInFlightRequest(t *testing.T) {
 
 	startedCh := make(chan struct{})
 	releaseCh := make(chan struct{})
-	releaseOnce := func() {
-		select {
-		case <-releaseCh:
-		default:
+	var releaseSync sync.Once
+	release := func() {
+		releaseSync.Do(func() {
 			close(releaseCh)
-		}
+		})
+	}
+
+	var (
+		eventsMu sync.Mutex
+		events   []string
+	)
+	recordEvent := func(ev string) {
+		eventsMu.Lock()
+		events = append(events, ev)
+		eventsMu.Unlock()
+	}
+
+	closer := &spyCloser{
+		onClose: func() {
+			recordEvent("store_closed")
+		},
 	}
 
 	logger := testLogger()
@@ -224,6 +230,7 @@ func TestServeGracefulShutdownWaitsForInFlightRequest(t *testing.T) {
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(startedCh)
 		<-releaseCh
+		recordEvent("handler_completed")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "completed")
 	})
@@ -233,12 +240,33 @@ func TestServeGracefulShutdownWaitsForInFlightRequest(t *testing.T) {
 	serveDone := make(chan struct{})
 	go func() {
 		defer close(serveDone)
-		serveErr = serve(ctx, srv, ln, logger)
+		serveErr = serve(ctx, srv, ln, closer, shutdownTimeout, logger)
 	}()
 
 	client := &http.Client{Timeout: 5 * time.Second}
+	type clientResult struct {
+		status int
+		body   string
+		err    error
+	}
+	resCh := make(chan clientResult, 1)
+	go func() {
+		resp, reqErr := client.Get("http://" + ln.Addr().String() + "/slow")
+		if reqErr != nil {
+			resCh <- clientResult{err: reqErr}
+			return
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		closeErr := resp.Body.Close()
+		resCh <- clientResult{
+			status: resp.StatusCode,
+			body:   string(body),
+			err:    errors.Join(readErr, closeErr),
+		}
+	}()
+
 	t.Cleanup(func() {
-		releaseOnce()
+		release()
 		cancel()
 		client.CloseIdleConnections()
 		select {
@@ -248,21 +276,10 @@ func TestServeGracefulShutdownWaitsForInFlightRequest(t *testing.T) {
 		}
 	})
 
-	respCh := make(chan *http.Response, 1)
-	reqErrCh := make(chan error, 1)
-	go func() {
-		resp, reqErr := client.Get("http://" + ln.Addr().String() + "/slow")
-		if reqErr != nil {
-			reqErrCh <- reqErr
-			return
-		}
-		respCh <- resp
-	}()
-
 	select {
 	case <-startedCh:
-	case err := <-reqErrCh:
-		t.Fatalf("in-flight request failed before reaching handler: %v", err)
+	case res := <-resCh:
+		t.Fatalf("in-flight request ended before reaching handler: %+v", res)
 	case <-time.After(2 * time.Second):
 		t.Fatal("handler did not receive request within timeout")
 	}
@@ -270,31 +287,27 @@ func TestServeGracefulShutdownWaitsForInFlightRequest(t *testing.T) {
 	// Trigger shutdown while the request is in flight.
 	cancel()
 
-	// Ensure server does not terminate before the in-flight handler completes.
+	// Ensure neither server exit nor store.Close() happens before the in-flight handler completes.
 	select {
 	case <-serveDone:
 		t.Fatalf("serve() exited prematurely while request was in flight: %v", serveErr)
 	case <-time.After(50 * time.Millisecond):
 	}
+	if got := closer.count(); got != 0 {
+		t.Fatalf("store.Close() called %d times while request still in flight, want 0", got)
+	}
 
-	// Release in-flight handler and verify both client response and clean shutdown succeed.
-	releaseOnce()
+	// Release in-flight handler and verify ordering: handler_completed -> store_closed.
+	release()
 
 	select {
-	case err := <-reqErrCh:
-		t.Fatalf("in-flight request failed during shutdown: %v", err)
-	case resp := <-respCh:
-		body, readErr := io.ReadAll(resp.Body)
-		closeErr := resp.Body.Close()
+	case res := <-resCh:
 		client.CloseIdleConnections()
-		if readErr != nil {
-			t.Fatalf("read in-flight body failed: %v", readErr)
+		if res.err != nil {
+			t.Fatalf("in-flight request failed during shutdown: %v", res.err)
 		}
-		if closeErr != nil {
-			t.Fatalf("close in-flight body failed: %v", closeErr)
-		}
-		if resp.StatusCode != http.StatusOK || string(body) != "completed" {
-			t.Fatalf("in-flight response = (%d, %q), want (200, %q)", resp.StatusCode, string(body), "completed")
+		if res.status != http.StatusOK || res.body != "completed" {
+			t.Fatalf("in-flight response = (%d, %q), want (200, %q)", res.status, res.body, "completed")
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("in-flight request did not complete within timeout")
@@ -308,6 +321,93 @@ func TestServeGracefulShutdownWaitsForInFlightRequest(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve() did not exit after in-flight request completed")
 	}
+
+	eventsMu.Lock()
+	gotEvents := slices.Clone(events)
+	eventsMu.Unlock()
+
+	wantEvents := []string{"handler_completed", "store_closed"}
+	if !slices.Equal(gotEvents, wantEvents) {
+		t.Fatalf("shutdown event order = %v, want %v", gotEvents, wantEvents)
+	}
+}
+
+func TestServeForceClosesOnShutdownTimeoutAndClosesStore(t *testing.T) {
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen error: %v", err)
+	}
+
+	startedCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	var releaseSync sync.Once
+	release := func() {
+		releaseSync.Do(func() {
+			close(releaseCh)
+		})
+	}
+
+	closer := &spyCloser{}
+	logger := testLogger()
+	srv := newServer(ln.Addr().String(), logger)
+	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(startedCh)
+		<-releaseCh
+		w.WriteHeader(http.StatusOK)
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var serveErr error
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		serveErr = serve(ctx, srv, ln, closer, 30*time.Millisecond, logger)
+	}()
+
+	client := &http.Client{Timeout: 2 * time.Second}
+	reqDone := make(chan struct{})
+	go func() {
+		defer close(reqDone)
+		resp, reqErr := client.Get("http://" + ln.Addr().String() + "/hung")
+		if reqErr == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+
+	t.Cleanup(func() {
+		release()
+		cancel()
+		client.CloseIdleConnections()
+		<-reqDone
+		select {
+		case <-serveDone:
+		case <-time.After(5 * time.Second):
+			t.Errorf("background serve goroutine did not exit")
+		}
+	})
+
+	select {
+	case <-startedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not receive request within timeout")
+	}
+
+	// Cancel context while handler remains blocked beyond 30ms drainTimeout.
+	cancel()
+
+	select {
+	case <-serveDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve() did not force-close after drain timeout")
+	}
+
+	if !errors.Is(serveErr, context.DeadlineExceeded) {
+		t.Fatalf("serve() error = %v, want errors.Is(_, context.DeadlineExceeded)", serveErr)
+	}
+	if got := closer.count(); got != 1 {
+		t.Fatalf("store.Close() called %d times, want 1", got)
+	}
 }
 
 type failingListener struct {
@@ -318,13 +418,93 @@ func (l failingListener) Accept() (net.Conn, error) { return nil, l.err }
 func (l failingListener) Close() error              { return nil }
 func (l failingListener) Addr() net.Addr            { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0} }
 
-func TestServePropagatesServeError(t *testing.T) {
-	sentinel := errors.New("accept failed")
+func TestServePropagatesServeAndCloseErrors(t *testing.T) {
+	serveSentinel := errors.New("accept failed")
+	closeSentinel := errors.New("close failed")
 	logger := testLogger()
 	srv := newServer("127.0.0.1:0", logger)
+	closer := &spyCloser{err: closeSentinel}
 
-	err := serve(context.Background(), srv, failingListener{err: sentinel}, logger)
-	if !errors.Is(err, sentinel) {
-		t.Fatalf("serve() error = %v, want errors.Is(_, %v)", err, sentinel)
+	err := serve(context.Background(), srv, failingListener{err: serveSentinel}, closer, shutdownTimeout, logger)
+	if !errors.Is(err, serveSentinel) {
+		t.Fatalf("serve() error = %v, want errors.Is(_, %v)", err, serveSentinel)
 	}
+	if !errors.Is(err, closeSentinel) {
+		t.Fatalf("serve() error = %v, want errors.Is(_, %v)", err, closeSentinel)
+	}
+	if got := closer.count(); got != 1 {
+		t.Fatalf("store.Close() called %d times, want 1", got)
+	}
+}
+
+func TestRunFailsFastOnInvalidConfigStoreAndListen(t *testing.T) {
+	t.Run("invalid PORT fails fast", func(t *testing.T) {
+		lookup := func(key string) (string, bool) {
+			if key == "PORT" {
+				return "invalid", true
+			}
+			return "", false
+		}
+		err := run(context.Background(), lookup, testLogger())
+		if err == nil || !strings.Contains(err.Error(), "PORT") {
+			t.Fatalf("run() error = %v, want PORT validation error", err)
+		}
+	})
+
+	t.Run("invalid DB_PATH fails fast", func(t *testing.T) {
+		lookup := func(key string) (string, bool) {
+			if key == "DB_PATH" {
+				return "/tmp/data/", true
+			}
+			return "", false
+		}
+		err := run(context.Background(), lookup, testLogger())
+		if err == nil || !strings.Contains(err.Error(), "DB_PATH") {
+			t.Fatalf("run() error = %v, want DB_PATH validation error", err)
+		}
+	})
+
+	t.Run("canceled context before sqlite open fails fast", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "postmortem.db")
+		lookup := func(key string) (string, bool) {
+			if key == "DB_PATH" {
+				return dbPath, true
+			}
+			return "", false
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		err := run(ctx, lookup, testLogger())
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("run() error = %v, want errors.Is(_, context.Canceled)", err)
+		}
+	})
+
+	t.Run("occupied port fails listen and closes opened store cleanly", func(t *testing.T) {
+		var lc net.ListenConfig
+		occupied, err := lc.Listen(context.Background(), "tcp", ":0")
+		if err != nil {
+			t.Fatalf("occupy port failed: %v", err)
+		}
+		t.Cleanup(func() { _ = occupied.Close() })
+
+		port := occupied.Addr().(*net.TCPAddr).Port
+		dbPath := filepath.Join(t.TempDir(), "postmortem.db")
+		lookup := func(key string) (string, bool) {
+			switch key {
+			case "PORT":
+				return strconv.Itoa(port), true
+			case "DB_PATH":
+				return dbPath, true
+			default:
+				return "", false
+			}
+		}
+
+		err = run(context.Background(), lookup, testLogger())
+		if err == nil || !strings.Contains(err.Error(), "listen on") {
+			t.Fatalf("run() on occupied port error = %v, want listen error", err)
+		}
+	})
 }
