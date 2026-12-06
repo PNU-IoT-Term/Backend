@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/PNU-IoT-Term/Backend/internal/api"
 	"github.com/PNU-IoT-Term/Backend/internal/config"
 	"github.com/PNU-IoT-Term/Backend/internal/store/sqlite"
 )
@@ -59,11 +60,11 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), logger *slo
 		return errors.Join(fmt.Errorf("listen on %s: %w", addr, err), closeStore(store, logger))
 	}
 
-	srv := newServer(addr, logger)
+	srv := newServer(store, addr, logger)
 	return serve(ctx, srv, ln, store, shutdownTimeout, logger)
 }
 
-func newMux(logger *slog.Logger) *http.ServeMux {
+func newMux(s api.Store, logger *slog.Logger) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -75,13 +76,15 @@ func newMux(logger *slog.Logger) *http.ServeMux {
 			logger.Warn("failed to write healthz response", slog.String("error", err.Error()))
 		}
 	})
+
+	api.Register(mux, s, logger)
 	return mux
 }
 
-func newServer(addr string, logger *slog.Logger) *http.Server {
+func newServer(s api.Store, addr string, logger *slog.Logger) *http.Server {
 	return &http.Server{
 		Addr:              addr,
-		Handler:           newMux(logger),
+		Handler:           newMux(s, logger),
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
