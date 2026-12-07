@@ -10,7 +10,7 @@ import (
 // MaxTagLength is the maximum permitted length of a normalized flat keyword tag.
 const MaxTagLength = 63
 
-// Tag is a normalized, validated flat keyword tag (lowercase ASCII letters, digits, hyphens).
+// Tag is a normalized, validated flat keyword tag (lowercase ASCII letters, digits, hyphens, dots).
 type Tag string
 
 // ParseTag trims whitespace, lowercases ASCII letters, and validates a single flat keyword tag.
@@ -50,7 +50,7 @@ func ParseTag(raw string) (Tag, error) {
 func isValidTagByte(b byte) bool {
 	isLower := b >= 'a' && b <= 'z'
 	isDigit := b >= '0' && b <= '9'
-	return isLower || isDigit || b == '-'
+	return isLower || isDigit || b == '-' || b == '.'
 }
 
 func normalizeTags(rawTags []string) ([]Tag, error) {

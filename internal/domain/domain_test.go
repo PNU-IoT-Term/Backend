@@ -45,7 +45,8 @@ func TestParseTag(t *testing.T) {
 		{name: "underscore disallowed", raw: "db_timeout", wantErr: domain.ErrValidation},
 		{name: "internal space disallowed", raw: "db timeout", wantErr: domain.ErrValidation},
 		{name: "slash disallowed", raw: "db/timeout", wantErr: domain.ErrValidation},
-		{name: "dot disallowed", raw: "db.timeout", wantErr: domain.ErrValidation},
+		{name: "dot allowed", raw: "node.js", want: "node.js"},
+		{name: "dot with uppercase", raw: "Go1.22", want: "go1.22"},
 		{name: "non-ascii disallowed", raw: "장애-분석", wantErr: domain.ErrValidation},
 		{name: "unicode kelvin fold bypass disallowed", raw: "\u212a", wantErr: domain.ErrValidation},
 		{name: "exceeds max length", raw: tooLongTag, wantErr: domain.ErrValidation},
@@ -120,6 +121,11 @@ func TestParseTagSelector(t *testing.T) {
 			name:     "multiple tags normalized deduplicated sorted",
 			raw:      "Timeout, db, AUTH, DB, timeout",
 			wantTags: []domain.Tag{"auth", "db", "timeout"},
+		},
+		{
+        	name:     "dotted tags normalized deduplicated sorted",
+        	raw:      "Go1.22, node.js, go1.22, NODE.JS",
+        	wantTags: []domain.Tag{"go1.22", "node.js"},
 		},
 		{
 			name:    "single comma rejected",
