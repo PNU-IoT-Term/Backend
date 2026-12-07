@@ -123,6 +123,11 @@ func TestParseTagSelector(t *testing.T) {
 			wantTags: []domain.Tag{"auth", "db", "timeout"},
 		},
 		{
+        	name:     "dotted tags normalized deduplicated sorted",
+        	raw:      "Go1.22, node.js, go1.22, NODE.JS",
+        	wantTags: []domain.Tag{"go1.22", "node.js"},
+		},
+		{
 			name:    "single comma rejected",
 			raw:     ",",
 			wantErr: domain.ErrValidation,
