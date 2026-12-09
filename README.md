@@ -1,36 +1,67 @@
-# ADR: Go + SQLite Post-Mortem Platform (Phase 1 PoC)
+# Go + SQLite Post-Mortem Platform (Backend)
 
 ## 1. 개요 및 목표
 
-장애 회고(Post-Mortem) 및 트러블슈팅 문서를 태그 기반으로 기록·검색하기 위한 내부 플랫폼 구축.
+장애 회고(Post-Mortem) 및 트러블슈팅 문서를 태그 기반으로 기록·검색하기 위한 내부 플랫폼 백엔드입니다.
 
-* **Phase 1 범위**: 마크다운 문서 CRUD, 평면구조 태그(최소 1개) 저장, 다중 태그 교집합(AND) 필터링 (인증 없음, 간단한 PoC)
-* **런타임 환경**: ROSA, `restricted-v2` SCC 준수(아마 클러스터 와이드 정책인 듯) (`runAsNonRoot: true`, `readOnlyRootFilesystem: true`, 메모리 `64Mi~256Mi`, 포트 `8080`)
-		https://docs.redhat.com/en/documentation/openshift_container_platform/4.11/html/authentication_and_authorization/managing-pod-security-policies 참고
+- **런타임 환경**: ROSA (`restricted-v2` SCC 준수 — `runAsNonRoot: true`, `readOnlyRootFilesystem: true`, 메모리 `64Mi~256Mi`, 포트 `8080`)
+  - 참고: https://docs.redhat.com/en/documentation/openshift_container_platform/4.11/html/authentication_and_authorization/managing-pod-security-policies
+- **구현 방향**: Go 표준 라이브러리(`net/http`, `log/slog`) 중심. 작은 인터페이스, 값 기반 에러 처리, 명시적 의존성 주입을 기준으로 설계합니다.
 
-* **구현 방향**: Go 표준, 일부 K8S에서 영향받은 설계패턴 차용. 작은 인터페이스, 값 기반 에러 처리, 명시적 의존성 주입을 기준으로 설계
+---
 
-## 2. 설계 결정
+## 2. 스프린트 현황 및 계획
 
-### 2.1 도메인 모델 (`internal/domain`)
+### Sprint 1 달성도
+
+마크다운 문서 CRUD, 평면 태그 저장·정규화, 다중 태그 교집합(AND) 필터링 및 ROSA 배포 기반 구축
+
+- [x] 도메인 모델(`Metadata`, `Document`) 및 값 객체(`Tag`, `TagSelector`) 구현 (`internal/domain`)
+- [x] 태그 정규화·검증 규칙 구현 (ASCII 소문자·숫자·하이픈·점(`.`) 허용, 최대 63자, 중복 제거·사전순 정렬)
+- [x] Pure-Go SQLite 저장소(`modernc.org/sqlite`, `CGO_ENABLED=0`) 구현 — WAL, `busy_timeout`, `foreign_keys`, 2-Step 배치 조회 (`internal/store/sqlite`)
+- [x] REST API 핸들러 및 라우트 배선 (`/api/v1/documents`, `/api/v1/tags`, `/healthz`, `/readyz`, 1MB 요청 본문 제한, 미정의 필드 거부) (`internal/api`)
+- [x] 다중 태그 AND 필터링 지원 (쉼표 구분 `?tags=go1.22,node.js` 및 반복 파라미터 `?tags=go1.22&tags=node.js` 병합)
+- [x] 설정 로더(`PORT`, `DB_PATH`) 및 Graceful Shutdown(`SIGINT`/`SIGTERM`) 구현 (`internal/config`, `cmd/server`)
+- [x] Red Hat UBI9 멀티스테이지 `Dockerfile` (`ubi9/go-toolset:1.27` → `ubi9/ubi-micro:9.9`, `USER 1001:0`) 및 ROSA `team5` 배포 완료
+
+### Sprint 2 계획
+
+<!-- TODO: Sprint 2 계획 작성 -->
+
+### Sprint 3 계획
+
+<!-- TODO: Sprint 3 계획 작성 -->
+
+---
+
+## 3. 설계 결정
+
+### 3.1 도메인 모델 (`internal/domain`)
 
 1. **메타데이터와 본문 분리**
-* 목록 조회 및 태그 필터링 시 본문 로딩을 피하기 위해 `Metadata`와 마크다운 원문 `Content`를 분리
-* `Document`는 `Metadata`를 구조체 임베딩으로 포함한다.
+   - 목록 조회 및 태그 필터링 시 본문 로딩을 피하기 위해 `Metadata`와 마크다운 원문 `Content`를 분리합니다.
+   - `Document`는 `Metadata`를 구조체 임베딩으로 포함합니다.
 
-
-2. **값 타입 및 검증 규칙 (`Tag`, `TagSelector`)**
-* `Tag`: 소문자 영문, 숫자, 하이픈으로 정규화된 단일 키워드 (자유도 보장)
-* 모든 문서는 생성·수정 시 최소 1개 이상의 태그(`len(Tags) >= 1`)를 포함해야 하며, 태그 목록은 소문자 변환·중복 제거·사전순 정렬 상태 유지
-* `TagSelector`: 태그 필터 조건을 표현하는 값 객체. 비어 있으면 전체 문서를 조회하고, 1개 이상 지정되면 모든 태그를 포함한 문서(AND)만 반환한다.
-
-
+2. **값 타입 및 태그 검증 규칙 (`Tag`, `TagSelector`)**
+   - **`Tag` 허용 문자 및 정규화**:
+     - 앞뒤 공백을 제거(trim)하고 ASCII 대문자는 소문자로 변환합니다.
+     - 허용 문자: 소문자 ASCII 영문(`a-z`), 숫자(`0-9`), 하이픈(`-`), **점(`.`)** (예: `node.js`, `go1.22`, `spring-boot-3.2`).
+     - 제약 조건: 빈 문자열 금지, 최대 길이 `63`자(`MaxTagLength = 63`), 선행·후행 하이픈(`-`) 금지, 언더스코어(`_`)·내부 공백·슬래시(`/`)·비-ASCII 문자 금지.
+   - **문서 태그 불변 조건**:
+     - 모든 문서는 생성·수정 시 최소 1개 이상의 태그(`len(Tags) >= 1`)를 포함해야 하며, 정규화·중복 제거·사전순 정렬 상태를 유지합니다.
+   - **`TagSelector` (다중 태그 AND 필터)**:
+     - 비어 있으면 전체 문서를 조회하고, 1개 이상 지정되면 모든 태그를 포함한 문서(교집합, AND)만 반환합니다.
+     - 쉼표 구분(`?tags=go1.22,node.js`)과 반복 쿼리 파라미터(`?tags=go1.22&tags=node.js`) 모두 동일한 AND 필터로 병합되어 정규화·중복 제거·정렬됩니다.
 
 ```go
 package domain
 
 import "time"
 
+const MaxTagLength = 63
+
+// Tag is a normalized, validated flat keyword tag
+// (lowercase ASCII letters, digits, hyphens, dots).
 type Tag string
 
 type Metadata struct {
@@ -49,21 +80,17 @@ type Document struct {
 type TagSelector struct {
 	tags []Tag
 }
-
 ```
 
-### 2.2 계층 구조 및 인터페이스 (`internal/api`)
+### 3.2 계층 구조 및 인터페이스 (`internal/api`)
 
 1. **Service 계층 생략**
-* 단순 위임만 수행하는 `Service` 계층을 두지 않는다.
-* 입력 검증은 `domain` 패키지의 생성자(`NewDocument`, `ParseTagSelector`)에서 처리하고, `api` 핸들러가 저장소 인터페이스를 직접 호출한다.
-
+   - 단순 위임만 수행하는 `Service` 계층을 두지 않습니다.
+   - 입력 검증은 `domain` 패키지의 생성자(`NewDocument`, `ParseTag`, `ParseTagSelector`)에서 처리하고, `api` 핸들러가 저장소 인터페이스를 직접 호출합니다.
 
 2. **인터페이스 분리**
-* 읽기(`Reader`), 쓰기(`Writer`), 헬스체크(`Pinger`) 인터페이스를 분리 정의하고 `Store`로 임베딩한다.
-* `sqlite.Open()`은 구체 타입(`*sqlite.Store`)을 반환하고, 각 핸들러는 필요한 최소 인터페이스만 주입받는다.
-
-
+   - 읽기(`Reader`), 쓰기(`Writer`), 헬스체크(`Pinger`) 인터페이스를 분리 정의하고 `Store`로 임베딩합니다.
+   - `sqlite.Open()`은 구체 타입(`*sqlite.Store`)을 반환하고, 각 핸들러는 필요한 최소 인터페이스만 주입받습니다.
 
 ```go
 package api
@@ -94,48 +121,40 @@ type Store interface {
 	Writer
 	Pinger
 }
-
 ```
 
-### 2.3 에러 처리, SQLite 동시성, 프로세스 생명주기
+### 3.3 에러 처리, SQLite 동시성, 프로세스 생명주기
 
 1. **에러 처리**
-* 현재로서는 `domain.ErrNotFound` (`404`)와 `domain.ErrValidation` (`400`) 두 가지 센티넬 에러만 사용한다.
-* `sqlite` 계층에서 `sql.ErrNoRows` 발생 시 `domain.ErrNotFound`로 래핑하여 반환, `api` 계층에서 `errors.Is`로 상태 코드 매핑
-* 처리되지 않은 내부 오류는 상세 내용을 숨긴 채 `500` 응답을 반환하고 `log/slog`(JSON)로 남긴다.
-
+   - `domain.ErrNotFound` (`404`)와 `domain.ErrValidation` (`400`) 두 가지 센티넬 에러를 사용합니다.
+   - `sqlite` 계층에서 `sql.ErrNoRows` 발생 시 `domain.ErrNotFound`로 래핑하여 반환하고, `api` 계층에서 `errors.Is`로 HTTP 상태 코드를 매핑합니다.
+   - 처리되지 않은 내부 오류는 상세 내용을 숨긴 채 `500` 응답을 반환하고 `log/slog`(JSON)로 기록합니다.
 
 2. **SQLite 설정 (`CGO_ENABLED=0`)**
-* 정적 바이너리 빌드를 위해 Pure-Go 드라이버(`modernc.org/sqlite`) 사용
-* `PRAGMA journal_mode = WAL`, `PRAGMA busy_timeout = 5000`, `PRAGMA foreign_keys = ON`을 설정한다.
-* 쓰기 잠금 충돌(`SQLITE_BUSY`)을 피하기 위해 `db.SetMaxOpenConns(1)`로 커넥션 수를 1개로 제한한다.
-* `readOnlyRootFilesystem: true` 환경에 맞춰 `DB_PATH`는 쓰기 가능한 볼륨 경로(예: `/tmp/data/postmortem.db`)를 사용한다.
-
+   - 정적 바이너리 빌드를 위해 Pure-Go 드라이버(`modernc.org/sqlite`)를 사용합니다.
+   - `PRAGMA journal_mode = WAL`, `PRAGMA busy_timeout = 5000`, `PRAGMA foreign_keys = ON`을 설정합니다.
+   - 쓰기 잠금 충돌(`SQLITE_BUSY`)을 피하기 위해 `db.SetMaxOpenConns(1)`로 커넥션 수를 1개로 제한합니다.
+   - `readOnlyRootFilesystem: true` 환경에 맞춰 `DB_PATH`는 쓰기 가능한 볼륨 경로(컨테이너 기본 `/tmp/data/postmortem.db`, ROSA 배포 시 PVC 마운트 `/var/lib/postmortem/postmortem.db`)를 사용합니다.
 
 3. **헬스체크 및 종료 처리**
-* `GET /healthz`: 외부 의존성 검사 없이 프로세스 생존 여부만 확인해 `200 OK` 반환.
-* `GET /readyz`: 짧은 타임아웃으로 `Pinger.Ping(ctx)`를 호출해 DB 연결 상태 확인.
-* `SIGINT`, `SIGTERM` 수신 시 `http.Server.Shutdown` 이후 `store.Close()` 순서로 종료한다.
+   - `GET /healthz`: 외부 의존성 검사 없이 프로세스 생존 여부만 확인해 `200 OK`를 반환합니다.
+   - `GET /readyz`: 짧은 타임아웃으로 `Pinger.Ping(ctx)`를 호출해 DB 연결 상태를 확인합니다.
+   - `SIGINT`, `SIGTERM` 수신 시 `http.Server.Shutdown` 이후 `store.Close()` 순서로 종료합니다.
 
-
-
-### 2.4 입출력 직렬화 및 조회 쿼리
+### 3.4 입출력 직렬화 및 조회 쿼리
 
 1. **DTO 경계**
-* 요청 본문은 `writeDocumentRequest` DTO로 디코딩한 뒤 `domain.NewDocument(req.Title, req.Content, req.Tags)`를 호출해 검증한다.
-* 응답은 이미 검증된 `domain.Document` 및 `[]domain.Metadata` 구조체를 직접 JSON으로 직렬화한다.
-
+   - 요청 본문은 1MB 크기 제한(`http.MaxBytesReader`)과 미정의 필드 거부(`DisallowUnknownFields`)를 적용해 `writeDocumentRequest` DTO로 디코딩한 뒤 `domain.NewDocument(req.Title, req.Content, req.Tags)`로 검증합니다.
+   - 응답은 검증된 `domain.Document` 및 `[]domain.Metadata` 구조체를 직접 JSON으로 직렬화합니다.
 
 2. **2-Step 배치 조회**
-* 목록 조회(`List`) 시 `GROUP_CONCAT` 문자열 파싱 대신 두 번의 쿼리로 처리한다.
-1. 조건(전체 또는 다중 태그 교집합 `HAVING COUNT(DISTINCT t.name) = N`)에 맞는 문서 `Metadata` 목록을 최신순으로 조회한다.
-2. 조회된 문서 ID 목록으로 `WHERE dt.document_id IN (?, ...)` 단일 쿼리를 실행해 태그를 매핑한다.
+   - 목록 조회(`List`) 시 `GROUP_CONCAT` 문자열 파싱 대신 두 번의 쿼리로 처리합니다.
+     1. 조건(전체 또는 다중 태그 교집합 `HAVING COUNT(DISTINCT t.name) = N`)에 맞는 문서 `Metadata` 목록을 최신순으로 조회합니다.
+     2. 조회된 문서 ID 목록으로 `WHERE dt.document_id IN (?, ...)` 단일 쿼리를 실행해 태그를 매핑합니다.
 
+---
 
-
-
-
-## 3. API 명세
+## 4. API 명세
 
 ### REST API 엔드포인트
 
@@ -144,7 +163,7 @@ type Store interface {
 | `GET` | `/healthz` | Liveness 프로브 | `200 OK` |
 | `GET` | `/readyz` | Readiness 프로브 (SQLite Ping) | `200 OK` / `503` |
 | `POST` | `/api/v1/documents` | 문서 생성 (`title`, `content`, `tags` 필수) | `201 Created` / `400` |
-| `GET` | `/api/v1/documents` | 문서 메타데이터 목록 조회 (`?tags=db,timeout` AND 필터링) | `200 OK` / `400` |
+| `GET` | `/api/v1/documents` | 문서 메타데이터 목록 조회 (`?tags=go1.22,node.js` 또는 `?tags=go1.22&tags=node.js` AND 필터링) | `200 OK` / `400` |
 | `GET` | `/api/v1/documents/{id}` | 단일 문서 상세 조회 (`Metadata` + `Content`) | `200 OK` / `404` |
 | `PUT` | `/api/v1/documents/{id}` | 문서 제목, 본문, 태그 전체 수정 | `200 OK` / `400` / `404` |
 | `DELETE` | `/api/v1/documents/{id}` | 문서 삭제 (`ON DELETE CASCADE`) | `204 No Content` / `404` |
