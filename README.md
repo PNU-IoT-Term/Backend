@@ -168,3 +168,7 @@ type Store interface {
 | `PUT` | `/api/v1/documents/{id}` | 문서 제목, 본문, 태그 전체 수정 | `200 OK` / `400` / `404` |
 | `DELETE` | `/api/v1/documents/{id}` | 문서 삭제 (`ON DELETE CASCADE`) | `204 No Content` / `404` |
 | `GET` | `/api/v1/tags` | 등록된 전체 태그 목록 조회 (사전순) | `200 OK` |
+| `GET` | `/api/v1/github/login` | GitHub OAuth 동의 화면으로 리다이렉트 (`GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` 설정 시에만 등록) | `302 Found` |
+| `GET` | `/api/v1/github/callback` | OAuth state 검증, 토큰 교환 후 세션 쿠키 발급, `/mypage/settings`로 리다이렉트 (실패 시 `?github=error`) | `302 Found` |
+| `GET` | `/api/v1/github/me` | 연동된 GitHub 계정 조회 (`{"login": "..."}`) | `200 OK` / `401` |
+| `DELETE` | `/api/v1/github/session` | GitHub 연동 해제 | `204 No Content` |

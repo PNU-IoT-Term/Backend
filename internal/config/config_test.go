@@ -139,3 +139,35 @@ func TestLoadNilLookupUsesOSEnv(t *testing.T) {
 		t.Errorf("DBPath = %q, want %q", cfg.DBPath, "/tmp/data/env.db")
 	}
 }
+
+func TestLoadGitHub(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     map[string]string
+		wantErr bool
+	}{
+		{name: "both unset disables github", env: nil},
+		{name: "both set", env: map[string]string{"GITHUB_CLIENT_ID": "id", "GITHUB_CLIENT_SECRET": "secret"}},
+		{name: "only id fails", env: map[string]string{"GITHUB_CLIENT_ID": "id"}, wantErr: true},
+		{name: "only secret fails", env: map[string]string{"GITHUB_CLIENT_SECRET": "secret"}, wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.Load(mapLookup(tc.env))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("Load() expected error, got %+v", cfg)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() unexpected error: %v", err)
+			}
+			if cfg.GitHubClientID != tc.env["GITHUB_CLIENT_ID"] || cfg.GitHubClientSecret != tc.env["GITHUB_CLIENT_SECRET"] {
+				t.Errorf("GitHub credentials = (%q, %q), want (%q, %q)",
+					cfg.GitHubClientID, cfg.GitHubClientSecret, tc.env["GITHUB_CLIENT_ID"], tc.env["GITHUB_CLIENT_SECRET"])
+			}
+		})
+	}
+}
