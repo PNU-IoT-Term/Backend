@@ -23,6 +23,9 @@ const (
 type Config struct {
 	Port   int
 	DBPath string
+	// GitHub OAuth App credentials. Both empty disables GitHub account linking.
+	GitHubClientID     string
+	GitHubClientSecret string
 }
 
 // Load reads and validates runtime configuration using lookupEnv.
@@ -42,9 +45,17 @@ func Load(lookupEnv func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	clientID, _ := lookupEnv("GITHUB_CLIENT_ID")
+	clientSecret, _ := lookupEnv("GITHUB_CLIENT_SECRET")
+	if (clientID == "") != (clientSecret == "") {
+		return Config{}, errors.New("GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET must be set together")
+	}
+
 	return Config{
-		Port:   port,
-		DBPath: dbPath,
+		Port:               port,
+		DBPath:             dbPath,
+		GitHubClientID:     clientID,
+		GitHubClientSecret: clientSecret,
 	}, nil
 }
 
