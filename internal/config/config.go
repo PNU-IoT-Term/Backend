@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -45,8 +46,14 @@ func Load(lookupEnv func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
-	clientID, _ := lookupEnv("GITHUB_CLIENT_ID")
-	clientSecret, _ := lookupEnv("GITHUB_CLIENT_SECRET")
+	clientID, err := parseGitHubVar(lookupEnv, "GITHUB_CLIENT_ID")
+	if err != nil {
+		return Config{}, err
+	}
+	clientSecret, err := parseGitHubVar(lookupEnv, "GITHUB_CLIENT_SECRET")
+	if err != nil {
+		return Config{}, err
+	}
 	if (clientID == "") != (clientSecret == "") {
 		return Config{}, errors.New("GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET must be set together")
 	}
@@ -117,6 +124,22 @@ func parseDBPath(lookupEnv func(string) (string, bool)) (string, error) {
 		return "", fmt.Errorf("invalid DB_PATH %q: must point to a file, not a directory", raw)
 	}
 	return cleaned, nil
+}
+
+// parseGitHubVar returns an OAuth credential, rejecting any whitespace or control character.
+// The value is never echoed in errors because it may be a secret.
+func parseGitHubVar(lookupEnv func(string) (string, bool), key string) (string, error) {
+	raw, _ := lookupEnv(key)
+	if raw == "" {
+		return "", nil
+	}
+	if strings.TrimSpace(raw) == "" {
+		return "", fmt.Errorf("invalid %s: must not be blank", key)
+	}
+	if strings.ContainsFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return "", fmt.Errorf("invalid %s: must not contain whitespace or control characters", key)
+	}
+	return raw, nil
 }
 
 func hasDirectorySuffix(p string) bool {

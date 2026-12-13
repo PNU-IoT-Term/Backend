@@ -14,7 +14,8 @@ import (
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
+	// Status is already sent; an encode error here means the client went away, nothing left to do.
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 // writeError writes an error response to the client

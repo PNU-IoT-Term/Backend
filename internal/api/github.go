@@ -18,10 +18,15 @@ import (
 const (
 	githubStateCookie   = "gh_oauth_state"
 	githubSessionCookie = "gh_session"
-	githubCookiePath    = "/api/v1/github"
-	githubStateMaxAge   = 10 * 60 // seconds
+	githubStatePath     = "/api/v1/github" // state cookie only needs to reach the callback
+	githubSessionPath   = "/api/v1"        // session cookie is read by every /api/v1 route
+	githubStateMaxAge   = 10 * 60          // seconds
+	githubSessionTTL    = 24 * time.Hour
+	githubMaxSessions   = 512
 	githubDonePath      = "/mypage/settings"
 	githubMaxBody       = 1024 * 1024
+	// githubCallbackTimeout bounds both GitHub calls together, below the server's 10s WriteTimeout.
+	githubCallbackTimeout = 8 * time.Second
 )
 
 // GitHubAuth implements the GitHub OAuth web flow and remembers linked accounts per browser session.
@@ -35,27 +40,36 @@ type GitHubAuth struct {
 	tokenURL     string
 	apiURL       string
 
-	// ponytail: in-memory sessions are lost on restart and not shared across replicas; move to SQLite if either matters.
+	now             func() time.Time
+	callbackTimeout time.Duration
+
+	// NOTE: in-memory sessions are lost on restart and not shared across replicas; move to SQLite if either matters.
 	mu       sync.Mutex
 	sessions map[string]githubSession
 }
 
 type githubSession struct {
-	token string
-	login string
+	token   string
+	login   string
+	expires time.Time
 }
 
 // NewGitHubAuth returns a GitHubAuth that talks to github.com with the given OAuth App credentials.
 func NewGitHubAuth(clientID, clientSecret string, logger *slog.Logger) *GitHubAuth {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	return &GitHubAuth{
-		clientID:     clientID,
-		clientSecret: clientSecret,
-		logger:       logger,
-		client:       &http.Client{Timeout: 5 * time.Second},
-		authorizeURL: "https://github.com/login/oauth/authorize",
-		tokenURL:     "https://github.com/login/oauth/access_token",
-		apiURL:       "https://api.github.com",
-		sessions:     map[string]githubSession{},
+		clientID:        clientID,
+		clientSecret:    clientSecret,
+		logger:          logger,
+		client:          &http.Client{Timeout: 5 * time.Second},
+		authorizeURL:    "https://github.com/login/oauth/authorize",
+		tokenURL:        "https://github.com/login/oauth/access_token",
+		apiURL:          "https://api.github.com",
+		now:             time.Now,
+		callbackTimeout: githubCallbackTimeout,
+		sessions:        map[string]githubSession{},
 	}
 }
 
@@ -67,11 +81,11 @@ func (g *GitHubAuth) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/github/session", g.logout)
 }
 
-func setGitHubCookie(w http.ResponseWriter, name, value string, maxAge int) {
+func setGitHubCookie(w http.ResponseWriter, name, value, path string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     name,
 		Value:    value,
-		Path:     githubCookiePath,
+		Path:     path,
 		MaxAge:   maxAge,
 		HttpOnly: true,
 		Secure:   true,
@@ -82,14 +96,14 @@ func setGitHubCookie(w http.ResponseWriter, name, value string, maxAge int) {
 // login handles GET /api/v1/github/login by redirecting to GitHub's consent page.
 func (g *GitHubAuth) login(w http.ResponseWriter, r *http.Request) {
 	state := rand.Text()
-	setGitHubCookie(w, githubStateCookie, state, githubStateMaxAge)
+	setGitHubCookie(w, githubStateCookie, state, githubStatePath, githubStateMaxAge)
 	q := url.Values{"client_id": {g.clientID}, "scope": {"repo"}, "state": {state}}
 	http.Redirect(w, r, g.authorizeURL+"?"+q.Encode(), http.StatusFound)
 }
 
 // callback handles GET /api/v1/github/callback: verifies state, exchanges the code and starts a session.
 func (g *GitHubAuth) callback(w http.ResponseWriter, r *http.Request) {
-	setGitHubCookie(w, githubStateCookie, "", -1) // state is single-use
+	setGitHubCookie(w, githubStateCookie, "", githubStatePath, -1) // state is single-use
 
 	q := r.URL.Query()
 	stateCookie, err := r.Cookie(githubStateCookie)
@@ -105,26 +119,25 @@ func (g *GitHubAuth) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := g.exchange(r.Context(), code)
+	ctx, cancel := context.WithTimeout(r.Context(), g.callbackTimeout)
+	defer cancel()
+	token, err := g.exchange(ctx, code)
 	if err != nil {
 		g.fail(w, r, "token exchange failed", err)
 		return
 	}
-	login, err := g.fetchLogin(r.Context(), token)
+	login, err := g.fetchLogin(ctx, token)
 	if err != nil {
 		g.fail(w, r, "fetch github user failed", err)
 		return
 	}
 
-	id := rand.Text()
-	g.mu.Lock()
-	if old, err := r.Cookie(githubSessionCookie); err == nil {
-		delete(g.sessions, old.Value)
+	old := ""
+	if c, err := r.Cookie(githubSessionCookie); err == nil {
+		old = c.Value
 	}
-	g.sessions[id] = githubSession{token: token, login: login}
-	g.mu.Unlock()
-
-	setGitHubCookie(w, githubSessionCookie, id, 0)
+	id := g.addSession(old, token, login)
+	setGitHubCookie(w, githubSessionCookie, id, githubSessionPath, int(githubSessionTTL/time.Second))
 	http.Redirect(w, r, githubDonePath, http.StatusFound)
 }
 
@@ -154,7 +167,7 @@ func (g *GitHubAuth) logout(w http.ResponseWriter, r *http.Request) {
 		delete(g.sessions, c.Value)
 		g.mu.Unlock()
 	}
-	setGitHubCookie(w, githubSessionCookie, "", -1)
+	setGitHubCookie(w, githubSessionCookie, "", githubSessionPath, -1)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -166,7 +179,38 @@ func (g *GitHubAuth) session(r *http.Request) (githubSession, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	s, ok := g.sessions[c.Value]
+	if ok && !g.now().Before(s.expires) {
+		delete(g.sessions, c.Value)
+		return githubSession{}, false
+	}
 	return s, ok
+}
+
+// addSession stores a new session replacing old, keeping at most githubMaxSessions live ones, and returns its id.
+func (g *GitHubAuth) addSession(old, token, login string) string {
+	id := rand.Text()
+	now := g.now()
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.sessions, old)
+	for k, s := range g.sessions {
+		if !now.Before(s.expires) {
+			delete(g.sessions, k)
+		}
+	}
+	// NOTE: O(n) scan per eviction, fine at 512; use a heap or list if the cap grows a lot.
+	for len(g.sessions) >= githubMaxSessions {
+		oldest := ""
+		for k, s := range g.sessions {
+			if oldest == "" || s.expires.Before(g.sessions[oldest].expires) {
+				oldest = k
+			}
+		}
+		delete(g.sessions, oldest)
+	}
+	g.sessions[id] = githubSession{token: token, login: login, expires: now.Add(githubSessionTTL)}
+	return id
 }
 
 func (g *GitHubAuth) exchange(ctx context.Context, code string) (string, error) {
@@ -217,7 +261,7 @@ func (g *GitHubAuth) doJSON(req *http.Request, v any) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s %s: status %d", req.Method, req.URL.Path, resp.StatusCode)
 	}

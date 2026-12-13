@@ -128,6 +128,37 @@ func TestNewMuxRegistersAPIRoutes(t *testing.T) {
 	}
 }
 
+func TestNewMuxGitHubRoutes(t *testing.T) {
+	routes := []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/github/login"},
+		{http.MethodGet, "/api/v1/github/callback"},
+		{http.MethodGet, "/api/v1/github/me"},
+		{http.MethodDelete, "/api/v1/github/session"},
+	}
+
+	t.Run("non-nil GitHubAuth registers routes", func(t *testing.T) {
+		mux := newMux(testStore(t), api.NewGitHubAuth("id", "secret", testLogger()), testLogger())
+		for _, r := range routes {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
+			if rec.Code == http.StatusNotFound || rec.Code == http.StatusMethodNotAllowed {
+				t.Errorf("%s %s status = %d, want route registered", r.method, r.path, rec.Code)
+			}
+		}
+	})
+
+	t.Run("nil GitHubAuth leaves routes unregistered", func(t *testing.T) {
+		mux := newMux(testStore(t), nil, testLogger())
+		for _, r := range routes {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("%s %s status = %d, want 404", r.method, r.path, rec.Code)
+			}
+		}
+	})
+}
+
 func TestNewServerConfig(t *testing.T) {
 	srv := newServer(testStore(t), nil, ":8080", testLogger())
 
