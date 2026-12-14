@@ -63,7 +63,7 @@ func (c *spyCloser) count() int {
 
 func TestHealthzEndpoint(t *testing.T) {
 	t.Run("GET /healthz returns 200 OK JSON", func(t *testing.T) {
-		mux := newMux(testStore(t), testLogger())
+		mux := newMux(testStore(t), nil, testLogger())
 		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -82,7 +82,7 @@ func TestHealthzEndpoint(t *testing.T) {
 	t.Run("HEAD /healthz returns 200 OK with empty body and no warnings", func(t *testing.T) {
 		var logBuf bytes.Buffer
 		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
-		mux := newMux(testStore(t), logger)
+		mux := newMux(testStore(t), nil, logger)
 
 		req := httptest.NewRequest(http.MethodHead, "/healthz", nil)
 		rec := httptest.NewRecorder()
@@ -103,7 +103,7 @@ func TestHealthzEndpoint(t *testing.T) {
 	})
 
 	t.Run("POST /healthz returns 405 Method Not Allowed", func(t *testing.T) {
-		mux := newMux(testStore(t), testLogger())
+		mux := newMux(testStore(t), nil, testLogger())
 		req := httptest.NewRequest(http.MethodPost, "/healthz", nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -115,7 +115,7 @@ func TestHealthzEndpoint(t *testing.T) {
 }
 
 func TestNewMuxRegistersAPIRoutes(t *testing.T) {
-	mux := newMux(testStore(t), testLogger())
+	mux := newMux(testStore(t), nil, testLogger())
 
 	for _, path := range []string{"/readyz", "/api/v1/tags"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -128,8 +128,39 @@ func TestNewMuxRegistersAPIRoutes(t *testing.T) {
 	}
 }
 
+func TestNewMuxGitHubRoutes(t *testing.T) {
+	routes := []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/github/login"},
+		{http.MethodGet, "/api/v1/github/callback"},
+		{http.MethodGet, "/api/v1/github/me"},
+		{http.MethodDelete, "/api/v1/github/session"},
+	}
+
+	t.Run("non-nil GitHubAuth registers routes", func(t *testing.T) {
+		mux := newMux(testStore(t), api.NewGitHubAuth("id", "secret", testLogger()), testLogger())
+		for _, r := range routes {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
+			if rec.Code == http.StatusNotFound || rec.Code == http.StatusMethodNotAllowed {
+				t.Errorf("%s %s status = %d, want route registered", r.method, r.path, rec.Code)
+			}
+		}
+	})
+
+	t.Run("nil GitHubAuth leaves routes unregistered", func(t *testing.T) {
+		mux := newMux(testStore(t), nil, testLogger())
+		for _, r := range routes {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("%s %s status = %d, want 404", r.method, r.path, rec.Code)
+			}
+		}
+	})
+}
+
 func TestNewServerConfig(t *testing.T) {
-	srv := newServer(testStore(t), ":8080", testLogger())
+	srv := newServer(testStore(t), nil, ":8080", testLogger())
 
 	if srv.Addr != ":8080" {
 		t.Errorf("Addr = %q, want %q", srv.Addr, ":8080")
@@ -162,7 +193,7 @@ func TestServeGracefulShutdownClosesStore(t *testing.T) {
 	}
 
 	logger := testLogger()
-	srv := newServer(testStore(t), ln.Addr().String(), logger)
+	srv := newServer(testStore(t), nil, ln.Addr().String(), logger)
 	closer := &spyCloser{}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -253,7 +284,7 @@ func TestServeGracefulShutdownOrdersDrainBeforeStoreClose(t *testing.T) {
 	}
 
 	logger := testLogger()
-	srv := newServer(testStore(t), ln.Addr().String(), logger)
+	srv := newServer(testStore(t), nil, ln.Addr().String(), logger)
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(startedCh)
 		<-releaseCh
@@ -377,7 +408,7 @@ func TestServeForceClosesOnShutdownTimeoutAndClosesStore(t *testing.T) {
 
 	closer := &spyCloser{}
 	logger := testLogger()
-	srv := newServer(testStore(t), ln.Addr().String(), logger)
+	srv := newServer(testStore(t), nil, ln.Addr().String(), logger)
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(startedCh)
 		<-releaseCh
@@ -449,7 +480,7 @@ func TestServePropagatesServeAndCloseErrors(t *testing.T) {
 	serveSentinel := errors.New("accept failed")
 	closeSentinel := errors.New("close failed")
 	logger := testLogger()
-	srv := newServer(testStore(t), "127.0.0.1:0", logger)
+	srv := newServer(testStore(t), nil, "127.0.0.1:0", logger)
 	closer := &spyCloser{err: closeSentinel}
 
 	err := serve(context.Background(), srv, failingListener{err: serveSentinel}, closer, shutdownTimeout, logger)

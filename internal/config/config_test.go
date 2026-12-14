@@ -139,3 +139,56 @@ func TestLoadNilLookupUsesOSEnv(t *testing.T) {
 		t.Errorf("DBPath = %q, want %q", cfg.DBPath, "/tmp/data/env.db")
 	}
 }
+
+func TestLoadGitHub(t *testing.T) {
+	const (
+		id     = "GITHUB_CLIENT_ID"
+		secret = "GITHUB_CLIENT_SECRET"
+	)
+	tests := []struct {
+		name          string
+		env           map[string]string
+		wantErrSubstr string
+	}{
+		{name: "both unset disables github", env: nil},
+		{name: "both empty disables github", env: map[string]string{id: "", secret: ""}},
+		{name: "both set", env: map[string]string{id: "id", secret: "secret"}},
+		{name: "only id fails", env: map[string]string{id: "id"}, wantErrSubstr: "must be set together"},
+		{name: "only secret fails", env: map[string]string{secret: "secret"}, wantErrSubstr: "must be set together"},
+		{name: "id whitespace only fails", env: map[string]string{id: "   ", secret: "secret"}, wantErrSubstr: "invalid GITHUB_CLIENT_ID: must not be blank"},
+		{name: "secret whitespace only fails", env: map[string]string{id: "id", secret: " \t"}, wantErrSubstr: "invalid GITHUB_CLIENT_SECRET: must not be blank"},
+		{name: "id leading space fails", env: map[string]string{id: " id", secret: "secret"}, wantErrSubstr: "invalid GITHUB_CLIENT_ID: must not contain whitespace"},
+		{name: "id trailing newline fails", env: map[string]string{id: "id\n", secret: "secret"}, wantErrSubstr: "invalid GITHUB_CLIENT_ID: must not contain whitespace"},
+		{name: "secret trailing space fails", env: map[string]string{id: "id", secret: "secret "}, wantErrSubstr: "invalid GITHUB_CLIENT_SECRET: must not contain whitespace"},
+		{name: "secret trailing CRLF fails", env: map[string]string{id: "id", secret: "secret\r\n"}, wantErrSubstr: "invalid GITHUB_CLIENT_SECRET: must not contain whitespace"},
+		{name: "secret control char fails", env: map[string]string{id: "id", secret: "sec\x00ret"}, wantErrSubstr: "invalid GITHUB_CLIENT_SECRET: must not contain whitespace or control characters"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.Load(mapLookup(tc.env))
+			if tc.wantErrSubstr != "" {
+				if err == nil {
+					t.Fatalf("Load() expected error containing %q, got %+v", tc.wantErrSubstr, cfg)
+				}
+				if !strings.Contains(err.Error(), tc.wantErrSubstr) {
+					t.Fatalf("Load() error = %q, want substring %q", err.Error(), tc.wantErrSubstr)
+				}
+				if v := tc.env[secret]; v != "" && strings.Contains(err.Error(), v) {
+					t.Fatalf("Load() error %q leaks the client secret", err.Error())
+				}
+				if cfg != (config.Config{}) {
+					t.Fatalf("Load() on error returned non-zero Config %+v", cfg)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() unexpected error: %v", err)
+			}
+			if cfg.GitHubClientID != tc.env[id] || cfg.GitHubClientSecret != tc.env[secret] {
+				t.Errorf("GitHub credentials = (%q, %q), want (%q, %q)",
+					cfg.GitHubClientID, cfg.GitHubClientSecret, tc.env[id], tc.env[secret])
+			}
+		})
+	}
+}

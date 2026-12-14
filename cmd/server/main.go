@@ -60,11 +60,19 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), logger *slo
 		return errors.Join(fmt.Errorf("listen on %s: %w", addr, err), closeStore(store, logger))
 	}
 
-	srv := newServer(store, addr, logger)
+	var gh *api.GitHubAuth
+	if cfg.GitHubClientID != "" {
+		gh = api.NewGitHubAuth(cfg.GitHubClientID, cfg.GitHubClientSecret, logger)
+	} else {
+		logger.Warn("GITHUB_CLIENT_ID not set, github account linking disabled")
+	}
+
+	srv := newServer(store, gh, addr, logger)
 	return serve(ctx, srv, ln, store, shutdownTimeout, logger)
 }
 
-func newMux(s api.Store, logger *slog.Logger) *http.ServeMux {
+// newMux builds the router; gh may be nil to leave the GitHub routes unregistered.
+func newMux(s api.Store, gh *api.GitHubAuth, logger *slog.Logger) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -78,13 +86,16 @@ func newMux(s api.Store, logger *slog.Logger) *http.ServeMux {
 	})
 
 	api.Register(mux, s, logger)
+	if gh != nil {
+		gh.Register(mux)
+	}
 	return mux
 }
 
-func newServer(s api.Store, addr string, logger *slog.Logger) *http.Server {
+func newServer(s api.Store, gh *api.GitHubAuth, addr string, logger *slog.Logger) *http.Server {
 	return &http.Server{
 		Addr:              addr,
-		Handler:           newMux(s, logger),
+		Handler:           newMux(s, gh, logger),
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
