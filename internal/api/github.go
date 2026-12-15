@@ -24,7 +24,7 @@ const (
 	githubSessionTTL    = 24 * time.Hour
 	githubMaxSessions   = 512
 	githubDonePath      = "/mypage/settings"
-	githubMaxBody       = 1024 * 1024
+	githubMaxBody       = 16 * 1024 * 1024 // a page of 100 issues carries their full bodies
 	// githubCallbackTimeout bounds both GitHub calls together, below the server's 10s WriteTimeout.
 	githubCallbackTimeout = 8 * time.Second
 )
@@ -79,6 +79,8 @@ func (g *GitHubAuth) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/github/callback", g.callback)
 	mux.HandleFunc("GET /api/v1/github/me", g.me)
 	mux.HandleFunc("DELETE /api/v1/github/session", g.logout)
+	mux.HandleFunc("GET /api/v1/github/repos", g.listRepos)
+	mux.HandleFunc("GET /api/v1/github/repos/{owner}/{name}/items", g.listItems)
 }
 
 func setGitHubCookie(w http.ResponseWriter, name, value, path string, maxAge int) {
@@ -162,13 +164,18 @@ func (g *GitHubAuth) me(w http.ResponseWriter, r *http.Request) {
 
 // logout handles DELETE /api/v1/github/session and forgets the linked account.
 func (g *GitHubAuth) logout(w http.ResponseWriter, r *http.Request) {
+	g.endSession(w, r)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// endSession forgets the request's session and deletes its cookie.
+func (g *GitHubAuth) endSession(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(githubSessionCookie); err == nil {
 		g.mu.Lock()
 		delete(g.sessions, c.Value)
 		g.mu.Unlock()
 	}
 	setGitHubCookie(w, githubSessionCookie, "", githubSessionPath, -1)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (g *GitHubAuth) session(r *http.Request) (githubSession, bool) {
@@ -237,17 +244,10 @@ func (g *GitHubAuth) exchange(ctx context.Context, code string) (string, error) 
 }
 
 func (g *GitHubAuth) fetchLogin(ctx context.Context, token string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.apiURL+"/user", nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-
 	var user struct {
 		Login string `json:"login"`
 	}
-	if err := g.doJSON(req, &user); err != nil {
+	if err := g.getAPI(ctx, token, "/user", &user); err != nil {
 		return "", err
 	}
 	if user.Login == "" {
@@ -256,6 +256,22 @@ func (g *GitHubAuth) fetchLogin(ctx context.Context, token string) (string, erro
 	return user.Login, nil
 }
 
+// getAPI decodes the GitHub REST API response for path into v.
+func (g *GitHubAuth) getAPI(ctx context.Context, token, path string, v any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.apiURL+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	return g.doJSON(req, v)
+}
+
+// githubStatusError is a non-200 status code returned by GitHub.
+type githubStatusError int
+
+func (e githubStatusError) Error() string { return fmt.Sprintf("status %d", int(e)) }
+
 func (g *GitHubAuth) doJSON(req *http.Request, v any) error {
 	resp, err := g.client.Do(req)
 	if err != nil {
@@ -263,7 +279,7 @@ func (g *GitHubAuth) doJSON(req *http.Request, v any) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s %s: status %d", req.Method, req.URL.Path, resp.StatusCode)
+		return fmt.Errorf("%s %s: %w", req.Method, req.URL.Path, githubStatusError(resp.StatusCode))
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, githubMaxBody)).Decode(v)
 }

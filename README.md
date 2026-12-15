@@ -172,3 +172,5 @@ type Store interface {
 | `GET` | `/api/v1/github/callback` | OAuth state 검증, 토큰 교환 후 세션 쿠키 발급, `/mypage/settings`로 리다이렉트 (실패 시 `?github=error`) | `302 Found` |
 | `GET` | `/api/v1/github/me` | 연동된 GitHub 계정 조회 (`{"login": "..."}`) | `200 OK` / `401` |
 | `DELETE` | `/api/v1/github/session` | GitHub 연동 해제 | `204 No Content` |
+| `GET` | `/api/v1/github/repos` | 연동된 계정이 접근할 수 있는 레포 목록 (최근 수정순 최대 100개) | `200 OK` / `401` / `502` |
+| `GET` | `/api/v1/github/repos/{owner}/{name}/items` | 레포의 Issue와 PR 목록 (최근 수정순 최대 100개) | `200 OK` / `400` / `401` / `404` / `502` |
