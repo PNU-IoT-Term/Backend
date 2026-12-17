@@ -15,16 +15,20 @@ import (
 
 func TestLogRequests(t *testing.T) {
 	tests := []struct {
-		name, target string
-		status       int
-		wantLevel    string // empty: nothing logged
+		name, method, target string
+		status               int
+		wantLevel            string // empty: nothing logged
 	}{
-		{name: "success", target: "/api/v1/documents", status: 200, wantLevel: "INFO"},
-		{name: "client error", target: "/api/v1/documents", status: 404, wantLevel: "WARN"},
-		{name: "server error", target: "/api/v1/documents", status: 500, wantLevel: "ERROR"},
-		{name: "query is not logged", target: "/api/v1/github/callback?code=oauth-secret", status: 302, wantLevel: "INFO"},
-		{name: "liveness probe is quiet", target: "/healthz", status: 200},
-		{name: "readiness probe is quiet", target: "/readyz", status: 503},
+		{name: "success", method: http.MethodGet, target: "/api/v1/documents", status: 200, wantLevel: "INFO"},
+		{name: "client error", method: http.MethodGet, target: "/api/v1/documents", status: 404, wantLevel: "WARN"},
+		{name: "server error", method: http.MethodGet, target: "/api/v1/documents", status: 500, wantLevel: "ERROR"},
+		{name: "query is not logged", method: http.MethodGet, target: "/api/v1/github/callback?code=oauth-secret", status: 302, wantLevel: "INFO"},
+		{name: "liveness probe is quiet", method: http.MethodGet, target: "/healthz", status: 200},
+		{name: "HEAD liveness probe is quiet", method: http.MethodHead, target: "/healthz", status: 200},
+		{name: "readiness probe is quiet", method: http.MethodGet, target: "/readyz", status: 503},
+		{name: "metrics scrape is quiet", method: http.MethodGet, target: "/metrics", status: 200},
+		{name: "HEAD metrics scrape is quiet", method: http.MethodHead, target: "/metrics", status: 200},
+		{name: "POST metrics is logged as WARN", method: http.MethodPost, target: "/metrics", status: 405, wantLevel: "WARN"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -33,7 +37,7 @@ func TestLogRequests(t *testing.T) {
 				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.status) }))
 
 			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+			h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.target, nil))
 
 			if tc.wantLevel == "" {
 				if buf.Len() != 0 {
@@ -49,7 +53,7 @@ func TestLogRequests(t *testing.T) {
 				t.Fatalf("want exactly one JSON line, got %q: %v", buf.String(), err)
 			}
 			path, _, _ := strings.Cut(tc.target, "?")
-			if line["level"] != tc.wantLevel || line["msg"] != "request completed" || line["method"] != "GET" ||
+			if line["level"] != tc.wantLevel || line["msg"] != "request completed" || line["method"] != tc.method ||
 				line["path"] != path || line["status"] != float64(tc.status) {
 				t.Errorf("unexpected log line: %v", line)
 			}
