@@ -142,7 +142,7 @@ func TestNewMuxGitHubRoutes(t *testing.T) {
 	}
 
 	t.Run("non-nil GitHubAuth registers routes", func(t *testing.T) {
-		mux := newMux(testStore(t), nil, api.NewGitHubAuth("id", "secret", testLogger()), nil, testLogger())
+		mux := newMux(testStore(t), nil, api.NewGitHubAuth("id", "secret", nil, testLogger()), nil, testLogger())
 		for _, r := range routes {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))

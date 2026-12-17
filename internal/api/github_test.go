@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -9,9 +11,30 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/PNU-IoT-Term/Backend/internal/auth"
+	"github.com/PNU-IoT-Term/Backend/internal/domain"
 )
+
+// githubUserStore is a UserStore that only supports GitHub logins.
+type githubUserStore struct {
+	UserStore
+	err   error
+	calls atomic.Int32
+}
+
+func (s *githubUserStore) EnsureGitHubUser(_ context.Context, githubID int64, login string) (domain.User, error) {
+	s.calls.Add(1)
+	if s.err != nil {
+		return domain.User{}, s.err
+	}
+	u, err := domain.NewGitHubUser(githubID, login)
+	u.ID = 7
+	return u, err
+}
 
 // newTestGitHub wires GitHubAuth to a fake GitHub that follows the real OAuth contract.
 // Token exchange: code "good" (and the failure codes below) yield token "tok-<code>"; other codes get bad_verification_code.
@@ -58,7 +81,7 @@ func newTestGitHub(t *testing.T) (*GitHubAuth, *http.ServeMux) {
 		case "Bearer tok-userslow":
 			<-r.Context().Done() // hang until the client gives up
 		case "Bearer tok-good":
-			writeFake(t, w, map[string]string{"login": "octocat"})
+			writeFake(t, w, map[string]any{"id": 583231, "login": "octocat"})
 		case "Bearer tok-user5xx":
 			w.WriteHeader(http.StatusBadGateway)
 		case "Bearer tok-userjson":
@@ -72,7 +95,12 @@ func newTestGitHub(t *testing.T) (*GitHubAuth, *http.ServeMux) {
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
 
-	g := NewGitHubAuth("id", "secret", slog.New(slog.DiscardHandler))
+	tokens, err := auth.NewHS256([]byte("0123456789abcdef0123456789abcdef"), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authH := NewAuthHandler(&githubUserStore{}, tokens, nil, nil)
+	g := NewGitHubAuth("id", "secret", authH, slog.New(slog.DiscardHandler))
 	g.tokenURL = srv.URL + "/login/oauth/access_token"
 	g.apiURL = srv.URL
 
@@ -194,6 +222,9 @@ func TestGitHubCallbackFailures(t *testing.T) {
 			if c := cookie(t, resp, githubSessionCookie); c != nil {
 				t.Errorf("unexpected session cookie %+v", c)
 			}
+			if c := cookie(t, resp, AuthCookieName); c != nil {
+				t.Errorf("unexpected login cookie %+v", c)
+			}
 			if len(g.sessions) != 0 {
 				t.Errorf("sessions = %d, want 0", len(g.sessions))
 			}
@@ -213,8 +244,8 @@ func TestGitHubLinkFlow(t *testing.T) {
 	if resp.StatusCode != http.StatusFound {
 		t.Fatalf("callback status = %d, want 302", resp.StatusCode)
 	}
-	if got := resp.Header.Get("Location"); got != githubDonePath {
-		t.Fatalf("Location = %q, want %q", got, githubDonePath)
+	if got := resp.Header.Get("Location"); got != githubLoginDonePath {
+		t.Fatalf("Location = %q, want %q", got, githubLoginDonePath)
 	}
 	assertStateCookieCleared(t, resp)
 	sess := cookie(t, resp, githubSessionCookie)
@@ -242,6 +273,64 @@ func TestGitHubLinkFlow(t *testing.T) {
 	if resp = serve(t, mux, http.MethodGet, "/api/v1/github/me", sess); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("me after logout: status = %d, want 401", resp.StatusCode)
 	}
+}
+
+func TestGitHubCallbackLogsInOnlyWhenLoggedOut(t *testing.T) {
+	const target = "/api/v1/github/callback?state=s1&code=good"
+	state := &http.Cookie{Name: githubStateCookie, Value: "s1"}
+
+	t.Run("logged out: issues a login cookie for the github user", func(t *testing.T) {
+		g, mux := newTestGitHub(t)
+		c := cookie(t, serve(t, mux, http.MethodGet, target, state), AuthCookieName)
+		if c == nil || !c.HttpOnly || !c.Secure || c.Path != authCookiePath {
+			t.Fatalf("login cookie = %+v, want HttpOnly Secure Path=%s", c, authCookiePath)
+		}
+		claims, err := g.authH.tokens.Verify(c.Value)
+		if err != nil || claims.Subject != "7" || claims.Role != domain.RoleMember {
+			t.Errorf("claims = %+v, err = %v, want subject 7 with role member", claims, err)
+		}
+	})
+
+	t.Run("logged in: links only and keeps the current account", func(t *testing.T) {
+		g, mux := newTestGitHub(t)
+		tok, err := g.authH.tokens.Sign(1, domain.RoleAdmin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := serve(t, mux, http.MethodGet, target, state, &http.Cookie{Name: AuthCookieName, Value: tok})
+		if got := resp.Header.Get("Location"); got != githubDonePath {
+			t.Errorf("Location = %q, want %q", got, githubDonePath)
+		}
+		if c := cookie(t, resp, AuthCookieName); c != nil {
+			t.Errorf("login cookie replaced: %+v", c)
+		}
+		if cookie(t, resp, githubSessionCookie) == nil {
+			t.Error("github session cookie missing")
+		}
+		if n := g.authH.users.(*githubUserStore).calls.Load(); n != 0 {
+			t.Errorf("EnsureGitHubUser calls = %d, want 0", n)
+		}
+	})
+
+	t.Run("invalid login cookie counts as logged out", func(t *testing.T) {
+		_, mux := newTestGitHub(t)
+		resp := serve(t, mux, http.MethodGet, target, state, &http.Cookie{Name: AuthCookieName, Value: "garbage"})
+		if c := cookie(t, resp, AuthCookieName); c == nil || c.Value == "" {
+			t.Errorf("login cookie = %+v, want a new one", c)
+		}
+	})
+
+	t.Run("store failure: no cookies", func(t *testing.T) {
+		g, mux := newTestGitHub(t)
+		g.authH.users.(*githubUserStore).err = errors.New("db down")
+		resp := serve(t, mux, http.MethodGet, target, state)
+		if got := resp.Header.Get("Location"); got != githubDonePath+"?github=error" {
+			t.Errorf("Location = %q, want error redirect", got)
+		}
+		if cookie(t, resp, AuthCookieName) != nil || cookie(t, resp, githubSessionCookie) != nil {
+			t.Error("cookies issued although login failed")
+		}
+	})
 }
 
 func TestGitHubSessionExpiresAfterTTL(t *testing.T) {
@@ -359,7 +448,7 @@ func TestGitHubCallbackDeadlineCoversBothCalls(t *testing.T) {
 }
 
 func TestNewGitHubAuthNilLoggerDoesNotPanic(t *testing.T) {
-	g := NewGitHubAuth("id", "secret", nil)
+	g := NewGitHubAuth("id", "secret", nil, nil)
 	mux := http.NewServeMux()
 	g.Register(mux)
 

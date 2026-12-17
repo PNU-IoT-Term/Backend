@@ -24,15 +24,18 @@ const (
 	githubSessionTTL    = 24 * time.Hour
 	githubMaxSessions   = 512
 	githubDonePath      = "/mypage/settings"
+	githubLoginDonePath = "/mypage"
 	githubMaxBody       = 16 * 1024 * 1024 // a page of 100 issues carries their full bodies
 	// githubCallbackTimeout bounds both GitHub calls together, below the server's 10s WriteTimeout.
 	githubCallbackTimeout = 8 * time.Second
 )
 
 // GitHubAuth implements the GitHub OAuth web flow and remembers linked accounts per browser session.
+// The same flow logs the user in when the browser has no valid login yet.
 type GitHubAuth struct {
 	clientID     string
 	clientSecret string
+	authH        *AuthHandler
 	logger       *slog.Logger
 	client       *http.Client
 
@@ -55,13 +58,15 @@ type githubSession struct {
 }
 
 // NewGitHubAuth returns a GitHubAuth that talks to github.com with the given OAuth App credentials.
-func NewGitHubAuth(clientID, clientSecret string, logger *slog.Logger) *GitHubAuth {
+// authH issues the login cookie when GitHub is used to log in.
+func NewGitHubAuth(clientID, clientSecret string, authH *AuthHandler, logger *slog.Logger) *GitHubAuth {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &GitHubAuth{
 		clientID:        clientID,
 		clientSecret:    clientSecret,
+		authH:           authH,
 		logger:          logger,
 		client:          &http.Client{Timeout: 5 * time.Second},
 		authorizeURL:    "https://github.com/login/oauth/authorize",
@@ -104,6 +109,7 @@ func (g *GitHubAuth) login(w http.ResponseWriter, r *http.Request) {
 }
 
 // callback handles GET /api/v1/github/callback: verifies state, exchanges the code and starts a session.
+// A logged-in user only gets the GitHub account linked; anyone else is logged in as that GitHub user.
 func (g *GitHubAuth) callback(w http.ResponseWriter, r *http.Request) {
 	setGitHubCookie(w, githubStateCookie, "", githubStatePath, -1) // state is single-use
 
@@ -128,19 +134,33 @@ func (g *GitHubAuth) callback(w http.ResponseWriter, r *http.Request) {
 		g.fail(w, r, "token exchange failed", err)
 		return
 	}
-	login, err := g.fetchLogin(ctx, token)
+	ghUser, err := g.fetchUser(ctx, token)
 	if err != nil {
 		g.fail(w, r, "fetch github user failed", err)
 		return
+	}
+
+	donePath := githubDonePath
+	if _, loggedIn := g.authH.authenticateUserID(r); !loggedIn {
+		user, err := g.authH.users.EnsureGitHubUser(ctx, ghUser.ID, ghUser.Login)
+		if err != nil {
+			g.fail(w, r, "github login failed", err)
+			return
+		}
+		if err := g.authH.issueSessionCookie(w, user); err != nil {
+			g.fail(w, r, "github login failed", err)
+			return
+		}
+		donePath = githubLoginDonePath
 	}
 
 	old := ""
 	if c, err := r.Cookie(githubSessionCookie); err == nil {
 		old = c.Value
 	}
-	id := g.addSession(old, token, login)
+	id := g.addSession(old, token, ghUser.Login)
 	setGitHubCookie(w, githubSessionCookie, id, githubSessionPath, int(githubSessionTTL/time.Second))
-	http.Redirect(w, r, githubDonePath, http.StatusFound)
+	http.Redirect(w, r, donePath, http.StatusFound)
 }
 
 func (g *GitHubAuth) fail(w http.ResponseWriter, r *http.Request, reason string, err error) {
@@ -255,17 +275,20 @@ func (g *GitHubAuth) exchange(ctx context.Context, code string) (string, error) 
 	return body.AccessToken, nil
 }
 
-func (g *GitHubAuth) fetchLogin(ctx context.Context, token string) (string, error) {
-	var user struct {
-		Login string `json:"login"`
-	}
+type githubUser struct {
+	ID    int64  `json:"id"`
+	Login string `json:"login"`
+}
+
+func (g *GitHubAuth) fetchUser(ctx context.Context, token string) (githubUser, error) {
+	var user githubUser
 	if err := g.getAPI(ctx, token, "/user", &user); err != nil {
-		return "", err
+		return githubUser{}, err
 	}
 	if user.Login == "" {
-		return "", fmt.Errorf("empty github login")
+		return githubUser{}, fmt.Errorf("empty github login")
 	}
-	return user.Login, nil
+	return user, nil
 }
 
 // getAPI decodes the GitHub REST API response for path into v.

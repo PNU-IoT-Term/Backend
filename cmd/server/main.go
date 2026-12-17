@@ -85,10 +85,10 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), logger *slo
 	var gh *api.GitHubAuth
 	var ghSessions api.GitHubSessionResolver
 	if cfg.GitHubClientID != "" {
-		gh = api.NewGitHubAuth(cfg.GitHubClientID, cfg.GitHubClientSecret, logger)
+		gh = api.NewGitHubAuth(cfg.GitHubClientID, cfg.GitHubClientSecret, authH, logger)
 		ghSessions = gh
 	} else {
-		logger.Warn("GITHUB_CLIENT_ID not set, github account linking disabled")
+		logger.Warn("GITHUB_CLIENT_ID not set, github login and account linking disabled")
 	}
 
 	repoH := api.NewRepoHandler(store, ghSessions, logger)
