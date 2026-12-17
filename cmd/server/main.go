@@ -83,13 +83,16 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), logger *slo
 	authH := api.NewAuthHandler(store, jwtCodec, hasher, logger)
 
 	var gh *api.GitHubAuth
+	var ghSessions api.GitHubSessionResolver
 	if cfg.GitHubClientID != "" {
 		gh = api.NewGitHubAuth(cfg.GitHubClientID, cfg.GitHubClientSecret, logger)
+		ghSessions = gh
 	} else {
 		logger.Warn("GITHUB_CLIENT_ID not set, github account linking disabled")
 	}
 
-	srv := newServer(store, authH, gh, addr, logger)
+	repoH := api.NewRepoHandler(store, ghSessions, logger)
+	srv := newServer(store, authH, gh, repoH, addr, logger)
 	return serve(ctx, srv, ln, store, shutdownTimeout, logger)
 }
 
@@ -120,8 +123,14 @@ func seedAdmin(
 	return nil
 }
 
-// newMux builds the router; authH and gh may be nil to leave their routes unregistered.
-func newMux(s api.Store, authH *api.AuthHandler, gh *api.GitHubAuth, logger *slog.Logger) *http.ServeMux {
+// newMux builds the router; authH, gh, and repoH may be nil to leave their routes unregistered.
+func newMux(
+	s api.Store,
+	authH *api.AuthHandler,
+	gh *api.GitHubAuth,
+	repoH *api.RepoHandler,
+	logger *slog.Logger,
+) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -141,13 +150,23 @@ func newMux(s api.Store, authH *api.AuthHandler, gh *api.GitHubAuth, logger *slo
 	if gh != nil {
 		gh.Register(mux)
 	}
+	if repoH != nil {
+		repoH.Register(mux)
+	}
 	return mux
 }
 
-func newServer(s api.Store, authH *api.AuthHandler, gh *api.GitHubAuth, addr string, logger *slog.Logger) *http.Server {
+func newServer(
+	s api.Store,
+	authH *api.AuthHandler,
+	gh *api.GitHubAuth,
+	repoH *api.RepoHandler,
+	addr string,
+	logger *slog.Logger,
+) *http.Server {
 	return &http.Server{
 		Addr:              addr,
-		Handler:           newMux(s, authH, gh, logger),
+		Handler:           newMux(s, authH, gh, repoH, logger),
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,

@@ -193,6 +193,18 @@ func (g *GitHubAuth) session(r *http.Request) (githubSession, bool) {
 	return s, ok
 }
 
+// SessionLogin returns the authenticated GitHub login for r, or ("", false) when unlinked or disabled.
+func (g *GitHubAuth) SessionLogin(r *http.Request) (string, bool) {
+	if g == nil {
+		return "", false
+	}
+	s, ok := g.session(r)
+	if !ok {
+		return "", false
+	}
+	return s.login, true
+}
+
 // addSession stores a new session replacing old, keeping at most githubMaxSessions live ones, and returns its id.
 func (g *GitHubAuth) addSession(old, token, login string) string {
 	id := rand.Text()
