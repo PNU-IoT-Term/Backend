@@ -124,6 +124,7 @@ func seedAdmin(
 }
 
 // newMux builds the router; authH, gh, and repoH may be nil to leave their routes unregistered.
+// Without authH the document routes stay registered but reject every request.
 func newMux(
 	s api.Store,
 	authH *api.AuthHandler,
@@ -143,7 +144,7 @@ func newMux(
 		}
 	})
 
-	api.Register(mux, s, logger)
+	api.Register(mux, s, authH, logger)
 	if authH != nil {
 		authH.Register(mux)
 	}
@@ -166,7 +167,7 @@ func newServer(
 ) *http.Server {
 	return &http.Server{
 		Addr:              addr,
-		Handler:           newMux(s, authH, gh, repoH, logger),
+		Handler:           api.LogRequests(logger, newMux(s, authH, gh, repoH, logger)),
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,

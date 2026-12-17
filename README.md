@@ -156,17 +156,33 @@ type Store interface {
 
 ## 4. API 명세
 
+### 인증
+
+- `/api/v1/documents*`와 `/api/v1/auth/me`는 JWT가 필요합니다 (없거나 만료되면 `401`).
+- JWT는 `Authorization: Bearer <jwt>` 헤더 또는 `auth_token` 쿠키로 받습니다. 헤더가 있으면 헤더만 검증하고 쿠키로 넘어가지 않습니다. log-api도 같은 규칙입니다.
+- 가입과 로그인은 이메일로만 합니다. GitHub OAuth는 로그인이 아니라 연동용이라 `gh_session`만 발급합니다.
+
+### 요청 로그
+
+요청마다 stdout에 JSON 한 줄을 남깁니다 (`/healthz`, `/readyz` 제외). 쿼리 문자열은 OAuth `code`가 들어올 수 있어 기록하지 않습니다.
+
+```json
+{"time":"...","level":"INFO","msg":"request completed","request_id":"...","method":"GET","path":"/api/v1/documents","status":200,"latency_ms":3}
+```
+
+`X-Request-Id` 요청 헤더가 있으면 그 값을 쓰고, 응답 헤더로도 돌려줍니다. `500` 응답의 원인 로그에도 같은 `request_id`가 들어갑니다.
+
 ### REST API 엔드포인트
 
 | 메서드 | 경로 | 설명 | 상태 코드 |
 | --- | --- | --- | --- |
 | `GET` | `/healthz` | Liveness 프로브 | `200 OK` |
 | `GET` | `/readyz` | Readiness 프로브 (SQLite Ping) | `200 OK` / `503` |
-| `POST` | `/api/v1/documents` | 문서 생성 (`title`, `content`, `tags` 필수) | `201 Created` / `400` |
-| `GET` | `/api/v1/documents` | 문서 메타데이터 목록 조회 (`?tags=go1.22,node.js` 또는 `?tags=go1.22&tags=node.js` AND 필터링) | `200 OK` / `400` |
-| `GET` | `/api/v1/documents/{id}` | 단일 문서 상세 조회 (`Metadata` + `Content`) | `200 OK` / `404` |
-| `PUT` | `/api/v1/documents/{id}` | 문서 제목, 본문, 태그 전체 수정 | `200 OK` / `400` / `404` |
-| `DELETE` | `/api/v1/documents/{id}` | 문서 삭제 (`ON DELETE CASCADE`) | `204 No Content` / `404` |
+| `POST` | `/api/v1/documents` | 문서 생성 (`title`, `content`, `tags` 필수) | `201 Created` / `400` / `401` |
+| `GET` | `/api/v1/documents` | 문서 메타데이터 목록 조회 (`?tags=go1.22,node.js` 또는 `?tags=go1.22&tags=node.js` AND 필터링) | `200 OK` / `400` / `401` |
+| `GET` | `/api/v1/documents/{id}` | 단일 문서 상세 조회 (`Metadata` + `Content`) | `200 OK` / `401` / `404` |
+| `PUT` | `/api/v1/documents/{id}` | 문서 제목, 본문, 태그 전체 수정 | `200 OK` / `400` / `401` / `404` |
+| `DELETE` | `/api/v1/documents/{id}` | 문서 삭제 (`ON DELETE CASCADE`) | `204 No Content` / `401` / `404` |
 | `GET` | `/api/v1/tags` | 등록된 전체 태그 목록 조회 (사전순) | `200 OK` |
 | `POST` | `/api/v1/auth/signup` | 이메일 회원가입 (`role: "member"` 고정, `auth_token` HttpOnly Secure 쿠키 발급) | `201 Created` / `400` / `409` |
 | `POST` | `/api/v1/auth/login` | 이메일 로그인 (`auth_token` HttpOnly Secure HS256 JWT 쿠키 발급, `Path=/api`) | `200 OK` / `400` / `401` |
