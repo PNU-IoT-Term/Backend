@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -273,5 +274,52 @@ func TestUserStoreCancelledContext(t *testing.T) {
 	}
 	if _, err := s.EnsureAdminUser(ctx, "a@example.com", "Admin", "h"); err == nil {
 		t.Fatal("EnsureAdminUser() with cancelled context expected error")
+	}
+}
+
+func TestUserStoreEnsureGitHubUser(t *testing.T) {
+	store := openTestUserStore(t)
+	ctx := context.Background()
+
+	first, err := store.EnsureGitHubUser(ctx, 583231, "octocat")
+	if err != nil {
+		t.Fatalf("first login: %v", err)
+	}
+	if first.Name != "octocat" || first.Role != domain.RoleMember || first.Provider != domain.AuthProviderGitHub {
+		t.Errorf("created user = %+v, want member octocat with provider github", first)
+	}
+
+	// A profile rename and a GitHub login change must both keep pointing at the same account.
+	if _, err := store.UpdateUserName(ctx, first.ID, "Mona"); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	again, err := store.EnsureGitHubUser(ctx, 583231, "octocat-renamed")
+	if err != nil {
+		t.Fatalf("second login: %v", err)
+	}
+	if again.ID != first.ID || again.Name != "Mona" {
+		t.Errorf("second login = %+v, want id %d with name Mona", again, first.ID)
+	}
+
+	// Another GitHub user who takes over the old login name must not get the account.
+	other, err := store.EnsureGitHubUser(ctx, 999, "octocat")
+	if err != nil {
+		t.Fatalf("other user: %v", err)
+	}
+	if other.ID == first.ID {
+		t.Error("different github id got the same account")
+	}
+
+	long, err := store.EnsureGitHubUser(ctx, 1000, strings.Repeat("a", 39))
+	if err != nil || len(long.Name) != domain.MaxUserNameRunes {
+		t.Errorf("39-character login: user = %+v, err = %v, want a %d-character name", long, err, domain.MaxUserNameRunes)
+	}
+	if _, err := store.EnsureGitHubUser(ctx, 0, "octocat"); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("missing github id: err = %v, want ErrValidation", err)
+	}
+
+	// Email signup and login can never reach a GitHub account.
+	if _, err := domain.ParseEmail(first.Email); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("ParseEmail(%q) err = %v, want ErrValidation", first.Email, err)
 	}
 }

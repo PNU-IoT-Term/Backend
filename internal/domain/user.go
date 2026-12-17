@@ -15,6 +15,8 @@ const (
 	MinPasswordRunes  = 8
 	MaxPasswordRunes  = 72
 	AuthProviderEmail = "email"
+	// AuthProviderGitHub marks accounts created by GitHub login; they have no password.
+	AuthProviderGitHub = "github"
 )
 
 // Role represents a user's authorization role.
@@ -173,5 +175,23 @@ func NewUser(email, name, passwordHash string, role Role) (User, error) {
 		Role:         parsedRole,
 		Provider:     AuthProviderEmail,
 		PasswordHash: passwordHash,
+	}, nil
+}
+
+// NewGitHubUser constructs a member account for a GitHub login, keyed by the immutable GitHub user ID.
+// Email holds "github:<id>": it is not a valid address, so no email signup or login can ever claim the account.
+func NewGitHubUser(githubID int64, login string) (User, error) {
+	if githubID <= 0 {
+		return User{}, fmt.Errorf("github user id must be positive: %w", ErrValidation)
+	}
+	parsedLogin, err := ParseGitHubLogin(login)
+	if err != nil {
+		return User{}, err
+	}
+	return User{
+		Email:    fmt.Sprintf("%s:%d", AuthProviderGitHub, githubID),
+		Name:     parsedLogin[:min(len(parsedLogin), MaxUserNameRunes)], // logins are ASCII, up to 39 characters
+		Role:     RoleMember,
+		Provider: AuthProviderGitHub,
 	}, nil
 }

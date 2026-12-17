@@ -33,6 +33,7 @@ type UserStore interface {
 	GetUserByEmail(ctx context.Context, email string) (domain.User, error)
 	GetUserByID(ctx context.Context, id int64) (domain.User, error)
 	UpdateUserName(ctx context.Context, id int64, name string) (domain.User, error)
+	EnsureGitHubUser(ctx context.Context, githubID int64, login string) (domain.User, error)
 }
 
 // TokenCodec signs and verifies authentication JWTs.

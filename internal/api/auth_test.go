@@ -110,6 +110,10 @@ func (f *fakeUserStore) UpdateUserName(_ context.Context, id int64, name string)
 	return u, nil
 }
 
+func (f *fakeUserStore) EnsureGitHubUser(context.Context, int64, string) (domain.User, error) {
+	return domain.User{}, errors.New("not used by auth handler tests")
+}
+
 func newTestAuthMux(t *testing.T, store *fakeUserStore, nowFn func() time.Time) (*http.ServeMux, *auth.HS256, *auth.PasswordHasher, *bytes.Buffer) {
 	t.Helper()
 	secret := []byte("0123456789abcdef0123456789abcdef")
