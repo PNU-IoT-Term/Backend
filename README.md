@@ -160,7 +160,8 @@ type Store interface {
 
 - `/api/v1/documents*`와 `/api/v1/auth/me`는 JWT가 필요합니다 (없거나 만료되면 `401`).
 - JWT는 `Authorization: Bearer <jwt>` 헤더 또는 `auth_token` 쿠키로 받습니다. 헤더가 있으면 헤더만 검증하고 쿠키로 넘어가지 않습니다. log-api도 같은 규칙입니다.
-- 가입과 로그인은 이메일로만 합니다. GitHub OAuth는 로그인이 아니라 연동용이라 `gh_session`만 발급합니다.
+- 로그인은 이메일이나 GitHub OAuth로 합니다. OAuth 콜백은 `gh_session`을 발급하고, 유효한 JWT가 없는 요청이면 GitHub 계정으로 로그인시켜 `auth_token`도 발급합니다. 이미 로그인한 사용자는 계정을 바꾸지 않고 연동만 합니다.
+- GitHub 계정은 숫자 ID로 구분하고 `email`에 `github:<id>`를 저장합니다. 이메일 가입은 본인 확인이 없으므로 주소가 같아도 이메일 계정과 합치지 않습니다. 역할은 항상 `member`입니다.
 
 ### 요청 로그
 
@@ -190,7 +191,7 @@ type Store interface {
 | `GET` | `/api/v1/auth/me` | 현재 인증 사용자 조회 (`auth_token` 쿠키 검증 + DB 최신 상태 반환) | `200 OK` / `401` |
 | `PATCH` | `/api/v1/auth/me` | 현재 인증 사용자 표시 이름 수정 (`name` 최대 20자) | `200 OK` / `400` / `401` |
 | `GET` | `/api/v1/github/login` | GitHub OAuth 동의 화면으로 리다이렉트 (`GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` 설정 시에만 등록) | `302 Found` |
-| `GET` | `/api/v1/github/callback` | OAuth state 검증, 토큰 교환 후 세션 쿠키 발급, `/mypage/settings`로 리다이렉트 (실패 시 `?github=error`) | `302 Found` |
+| `GET` | `/api/v1/github/callback` | OAuth state 검증, 토큰 교환 후 세션 쿠키 발급. 로그인 전이면 `auth_token`도 발급해 `/mypage`로, 로그인한 상태면 연동만 하고 `/mypage/settings`로 리다이렉트 (실패 시 `/mypage/settings?github=error`) | `302 Found` |
 | `GET` | `/api/v1/github/me` | 연동된 GitHub 계정 조회 (`{"login": "..."}`) | `200 OK` / `401` |
 | `DELETE` | `/api/v1/github/session` | GitHub 연동 해제 | `204 No Content` |
 | `GET` | `/api/v1/github/repos` | 연동된 계정이 접근할 수 있는 레포 목록 (최근 수정순 최대 100개) | `200 OK` / `401` / `502` |
