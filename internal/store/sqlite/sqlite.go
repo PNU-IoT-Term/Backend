@@ -65,6 +65,26 @@ CREATE TABLE IF NOT EXISTS users (
 	created_at    TEXT NOT NULL,
 	updated_at    TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS repo_pages (
+	id          TEXT PRIMARY KEY COLLATE NOCASE,
+	owner       TEXT NOT NULL,
+	name        TEXT NOT NULL,
+	emoji       TEXT NOT NULL,
+	description TEXT NOT NULL,
+	env_json    TEXT NOT NULL,
+	created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspace_repos (
+	github_login TEXT NOT NULL COLLATE NOCASE,
+	repo_id      TEXT NOT NULL COLLATE NOCASE REFERENCES repo_pages(id) ON DELETE CASCADE,
+	added_at     TEXT NOT NULL,
+	PRIMARY KEY (github_login, repo_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_workspace_repos_login_added
+	ON workspace_repos (github_login COLLATE NOCASE, added_at ASC, repo_id ASC);
 `
 
 // Compile-time assertion that *Store satisfies api.Store.
