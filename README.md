@@ -126,7 +126,7 @@ type Store interface {
 ### 3.3 에러 처리, SQLite 동시성, 프로세스 생명주기
 
 1. **에러 처리**
-   - `domain.ErrNotFound` (`404`)와 `domain.ErrValidation` (`400`) 두 가지 센티넬 에러를 사용합니다.
+   - `domain.ErrNotFound` (`404`), `domain.ErrValidation` (`400`), `domain.ErrConflict` (`409`) 세 가지 센티넬 에러를 사용합니다.
    - `sqlite` 계층에서 `sql.ErrNoRows` 발생 시 `domain.ErrNotFound`로 래핑하여 반환하고, `api` 계층에서 `errors.Is`로 HTTP 상태 코드를 매핑합니다.
    - 처리되지 않은 내부 오류는 상세 내용을 숨긴 채 `500` 응답을 반환하고 `log/slog`(JSON)로 기록합니다.
 
@@ -168,9 +168,24 @@ type Store interface {
 | `PUT` | `/api/v1/documents/{id}` | 문서 제목, 본문, 태그 전체 수정 | `200 OK` / `400` / `404` |
 | `DELETE` | `/api/v1/documents/{id}` | 문서 삭제 (`ON DELETE CASCADE`) | `204 No Content` / `404` |
 | `GET` | `/api/v1/tags` | 등록된 전체 태그 목록 조회 (사전순) | `200 OK` |
+| `POST` | `/api/v1/auth/signup` | 이메일 회원가입 (`role: "member"` 고정, `auth_token` HttpOnly Secure 쿠키 발급) | `201 Created` / `400` / `409` |
+| `POST` | `/api/v1/auth/login` | 이메일 로그인 (`auth_token` HttpOnly Secure HS256 JWT 쿠키 발급, `Path=/api`) | `200 OK` / `400` / `401` |
+| `POST` | `/api/v1/auth/logout` | 로그아웃 (`auth_token` 쿠키 삭제) | `204 No Content` |
+| `GET` | `/api/v1/auth/me` | 현재 인증 사용자 조회 (`auth_token` 쿠키 검증 + DB 최신 상태 반환) | `200 OK` / `401` |
+| `PATCH` | `/api/v1/auth/me` | 현재 인증 사용자 표시 이름 수정 (`name` 최대 20자) | `200 OK` / `400` / `401` |
 | `GET` | `/api/v1/github/login` | GitHub OAuth 동의 화면으로 리다이렉트 (`GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` 설정 시에만 등록) | `302 Found` |
 | `GET` | `/api/v1/github/callback` | OAuth state 검증, 토큰 교환 후 세션 쿠키 발급, `/mypage/settings`로 리다이렉트 (실패 시 `?github=error`) | `302 Found` |
 | `GET` | `/api/v1/github/me` | 연동된 GitHub 계정 조회 (`{"login": "..."}`) | `200 OK` / `401` |
 | `DELETE` | `/api/v1/github/session` | GitHub 연동 해제 | `204 No Content` |
 | `GET` | `/api/v1/github/repos` | 연동된 계정이 접근할 수 있는 레포 목록 (최근 수정순 최대 100개) | `200 OK` / `401` / `502` |
 | `GET` | `/api/v1/github/repos/{owner}/{name}/items` | 레포의 Issue와 PR 목록 (최근 수정순 최대 100개) | `200 OK` / `400` / `401` / `404` / `502` |
+
+### 환경변수
+
+| 변수 | 필수 여부 | 설명 |
+| --- | --- | --- |
+| `PORT` | 선택 (기본 `8080`) | HTTP 리슨 포트 (`1~65535`) |
+| `DB_PATH` | 선택 (기본 `/tmp/data/postmortem.db`) | SQLite 파일 경로 (`:memory:` 허용) |
+| `JWT_SECRET` | **필수** | HS256 JWT 서명 시크릿 (32바이트 이상, 공백·제어문자 불가; 미설정 시 Fail-Fast) |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | 선택 (쌍으로 설정) | 서버 시작 시 초기 관리자(`role: "admin"`) 1회 자동 생성 (기존 계정 존재 시 덮어쓰지 않음) |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 선택 (쌍으로 설정) | GitHub OAuth App 자격 증명 (미설정 시 `/api/v1/github/*` 비활성화) |
