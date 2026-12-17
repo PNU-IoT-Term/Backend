@@ -163,9 +163,9 @@ type Store interface {
 - 로그인은 이메일이나 GitHub OAuth로 합니다. OAuth 콜백은 `gh_session`을 발급하고, 유효한 JWT가 없는 요청이면 GitHub 계정으로 로그인시켜 `auth_token`도 발급합니다. 이미 로그인한 사용자는 계정을 바꾸지 않고 연동만 합니다.
 - GitHub 계정은 숫자 ID로 구분하고 `email`에 `github:<id>`를 저장합니다. 이메일 가입은 본인 확인이 없으므로 주소가 같아도 이메일 계정과 합치지 않습니다. 역할은 항상 `member`입니다.
 
-### 요청 로그
+### 요청 로그 및 메트릭
 
-요청마다 stdout에 JSON 한 줄을 남깁니다 (`/healthz`, `/readyz` 제외). 쿼리 문자열은 OAuth `code`가 들어올 수 있어 기록하지 않습니다.
+요청마다 stdout에 JSON 한 줄을 남깁니다 (`GET`/`HEAD` `/healthz`, `/readyz`, `/metrics` 제외). 쿼리 문자열은 OAuth `code`가 들어올 수 있어 기록하지 않습니다.
 
 ```json
 {"time":"...","level":"INFO","msg":"request completed","request_id":"...","method":"GET","path":"/api/v1/documents","status":200,"latency_ms":3}
@@ -173,12 +173,15 @@ type Store interface {
 
 `X-Request-Id` 요청 헤더가 있으면 그 값을 쓰고, 응답 헤더로도 돌려줍니다. `500` 응답의 원인 로그에도 같은 `request_id`가 들어갑니다.
 
+Prometheus 메트릭은 `GET /metrics`로 노출합니다(ClusterIP 내부 전용, 외부 Route `/api`에는 미노출). `log-api`와 동일한 `http_server_request_duration_seconds{method,route,status}` 히스토그램(`prometheus.DefBuckets`)과 Go/프로세스 런타임 메트릭을 수집합니다. `GET`/`HEAD` `/healthz`, `/readyz`, `/metrics`는 히스토그램 집계에서 제외하며, 미매칭 경로는 `route="unmatched"`, 비표준 HTTP 메서드는 `method="OTHER"`로 정규화해 라벨 카디널리티 폭발을 방지합니다.
+
 ### REST API 엔드포인트
 
 | 메서드 | 경로 | 설명 | 상태 코드 |
 | --- | --- | --- | --- |
 | `GET` | `/healthz` | Liveness 프로브 | `200 OK` |
 | `GET` | `/readyz` | Readiness 프로브 (SQLite Ping) | `200 OK` / `503` |
+| `GET` | `/metrics` | Prometheus 메트릭 노출 (ClusterIP 내부 전용) | `200 OK` |
 | `POST` | `/api/v1/documents` | 문서 생성 (`title`, `content`, `tags` 필수) | `201 Created` / `400` / `401` |
 | `GET` | `/api/v1/documents` | 문서 메타데이터 목록 조회 (`?tags=go1.22,node.js` 또는 `?tags=go1.22&tags=node.js` AND 필터링) | `200 OK` / `400` / `401` |
 | `GET` | `/api/v1/documents/{id}` | 단일 문서 상세 조회 (`Metadata` + `Content`) | `200 OK` / `401` / `404` |

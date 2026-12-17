@@ -28,8 +28,8 @@ func LogRequests(logger *slog.Logger, next http.Handler) http.Handler {
 		start := time.Now()
 		next.ServeHTTP(rec, r)
 
-		// Probes run every few seconds and would drown out real requests.
-		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+		// Probes and metric scrapes run frequently and would drown out real requests.
+		if isQuietRequest(r) {
 			return
 		}
 		level := slog.LevelInfo
@@ -58,13 +58,20 @@ type statusRecorder struct {
 
 func (s *statusRecorder) WriteHeader(code int) {
 	if !s.wroteHeader {
+		// 1xx informational responses (except 101 Switching Protocols) are not final status codes.
+		if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
+			s.ResponseWriter.WriteHeader(code)
+			return
+		}
 		s.status, s.wroteHeader = code, true
 	}
 	s.ResponseWriter.WriteHeader(code)
 }
 
 func (s *statusRecorder) Write(b []byte) (int, error) {
-	s.wroteHeader = true
+	if !s.wroteHeader {
+		s.status, s.wroteHeader = http.StatusOK, true
+	}
 	return s.ResponseWriter.Write(b)
 }
 
