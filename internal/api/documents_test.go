@@ -13,8 +13,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PNU-IoT-Term/Backend/internal/api"
+	"github.com/PNU-IoT-Term/Backend/internal/auth"
 	"github.com/PNU-IoT-Term/Backend/internal/domain"
 )
 
@@ -392,8 +394,18 @@ type fakeStore struct {
 	*fakePinger
 }
 
-// TestRegister checks the route table: methods, paths and real {id} extraction.
+// TestRegister checks the route table: methods, paths, real {id} extraction and which routes need a login.
 func TestRegister(t *testing.T) {
+	jwtCodec, err := auth.NewHS256([]byte("0123456789abcdef0123456789abcdef"), time.Hour)
+	if err != nil {
+		t.Fatalf("NewHS256 failed: %v", err)
+	}
+	token, err := jwtCodec.Sign(1, domain.RoleMember)
+	if err != nil {
+		t.Fatalf("Sign failed: %v", err)
+	}
+	authH := api.NewAuthHandler(newFakeUserStore(), jwtCodec, nil, nil)
+
 	tests := []struct {
 		method   string
 		path     string
@@ -418,9 +430,19 @@ func TestRegister(t *testing.T) {
 			rd := &fakeReader{doc: domain.Document{Metadata: domain.Metadata{ID: 42}}}
 			wr := &fakeWriter{}
 			mux := http.NewServeMux()
-			api.Register(mux, fakeStore{rd, wr, &fakePinger{}}, testLogger())
+			api.Register(mux, fakeStore{rd, wr, &fakePinger{}}, authH, testLogger())
+
+			// Without a token every document operation is rejected before it reaches the store.
+			if strings.HasPrefix(tc.path, "/api/v1/documents") && tc.wantCode < 400 {
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
+				if rec.Code != http.StatusUnauthorized || rd.called || wr.called {
+					t.Fatalf("without token: status = %d, store called = %v, want 401 and no call", rec.Code, rd.called || wr.called)
+				}
+			}
 
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.AddCookie(&http.Cookie{Name: api.AuthCookieName, Value: token})
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, req)
 

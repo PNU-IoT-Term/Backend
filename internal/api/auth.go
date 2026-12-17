@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/PNU-IoT-Term/Backend/internal/auth"
@@ -161,12 +162,35 @@ func (h *AuthHandler) issueSessionCookie(w http.ResponseWriter, user domain.User
 	return nil
 }
 
-func (h *AuthHandler) authenticateUserID(r *http.Request) (int64, bool) {
-	c, err := r.Cookie(AuthCookieName)
-	if err != nil || c.Value == "" {
-		return 0, false
+// tokenFromRequest returns the JWT from "Authorization: Bearer <jwt>" or, without one, the auth cookie.
+// An explicit Bearer token wins: a bad one is rejected instead of falling back to the cookie.
+func tokenFromRequest(r *http.Request) string {
+	scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	if strings.EqualFold(scheme, "Bearer") {
+		return strings.TrimSpace(token)
 	}
-	claims, err := h.tokens.Verify(c.Value)
+	if c, err := r.Cookie(AuthCookieName); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+// RequireUser lets only requests with a valid JWT through. A nil AuthHandler rejects everything.
+func (h *AuthHandler) RequireUser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if h != nil {
+			if _, ok := h.authenticateUserID(r); ok {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+	})
+}
+
+func (h *AuthHandler) authenticateUserID(r *http.Request) (int64, bool) {
+	claims, err := h.tokens.Verify(tokenFromRequest(r))
 	if err != nil {
 		return 0, false
 	}

@@ -572,3 +572,54 @@ func TestAuthLoginMeUpdateLogoutFlow(t *testing.T) {
 		}
 	})
 }
+
+func TestRequireUser(t *testing.T) {
+	jwtCodec, err := auth.NewHS256([]byte("0123456789abcdef0123456789abcdef"), time.Hour)
+	if err != nil {
+		t.Fatalf("NewHS256 failed: %v", err)
+	}
+	valid, err := jwtCodec.Sign(1, domain.RoleMember)
+	if err != nil {
+		t.Fatalf("Sign failed: %v", err)
+	}
+	expired, err := jwtCodec.WithClock(func() time.Time { return time.Now().Add(-2 * time.Hour) }).Sign(1, domain.RoleMember)
+	if err != nil {
+		t.Fatalf("Sign expired failed: %v", err)
+	}
+	authH := api.NewAuthHandler(newFakeUserStore(), jwtCodec, nil, nil)
+
+	tests := []struct {
+		name, header, cookie string
+		authH                *api.AuthHandler
+		want                 int
+	}{
+		{name: "no credentials", authH: authH, want: http.StatusUnauthorized},
+		{name: "cookie", cookie: valid, authH: authH, want: http.StatusNoContent},
+		{name: "bearer", header: "Bearer " + valid, authH: authH, want: http.StatusNoContent},
+		{name: "bearer lowercase scheme", header: "bearer " + valid, authH: authH, want: http.StatusNoContent},
+		{name: "expired cookie", cookie: expired, authH: authH, want: http.StatusUnauthorized},
+		{name: "expired bearer", header: "Bearer " + expired, authH: authH, want: http.StatusUnauthorized},
+		{name: "bad bearer does not fall back to cookie", header: "Bearer x.y.z", cookie: valid, authH: authH, want: http.StatusUnauthorized},
+		{name: "other scheme uses cookie", header: "Basic abc", cookie: valid, authH: authH, want: http.StatusNoContent},
+		{name: "nil handler fails closed", cookie: valid, authH: nil, want: http.StatusUnauthorized},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := tc.authH.RequireUser(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tc.header != "" {
+				req.Header.Set("Authorization", tc.header)
+			}
+			if tc.cookie != "" {
+				req.AddCookie(&http.Cookie{Name: api.AuthCookieName, Value: tc.cookie})
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Errorf("status = %d, want %d (body: %s)", rec.Code, tc.want, rec.Body)
+			}
+		})
+	}
+}

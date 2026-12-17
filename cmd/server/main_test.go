@@ -402,6 +402,20 @@ func TestSeedAdminIdempotentAndLoginWorks(t *testing.T) {
 	}
 }
 
+func TestNewServerLogsRequestsAsJSON(t *testing.T) {
+	var logBuf bytes.Buffer
+	srv := newServer(testStore(t), nil, nil, nil, ":8080", slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	srv.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/documents", nil))
+
+	var line map[string]any
+	if err := json.Unmarshal(logBuf.Bytes(), &line); err != nil {
+		t.Fatalf("request log is not one JSON line: %q: %v", logBuf.String(), err)
+	}
+	if line["path"] != "/api/v1/documents" || line["status"] != float64(http.StatusUnauthorized) {
+		t.Errorf("unexpected request log: %v", line)
+	}
+}
+
 func TestNewServerConfig(t *testing.T) {
 	srv := newServer(testStore(t), nil, nil, nil, ":8080", testLogger())
 
