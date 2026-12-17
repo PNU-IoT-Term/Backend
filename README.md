@@ -179,6 +179,11 @@ type Store interface {
 | `DELETE` | `/api/v1/github/session` | GitHub 연동 해제 | `204 No Content` |
 | `GET` | `/api/v1/github/repos` | 연동된 계정이 접근할 수 있는 레포 목록 (최근 수정순 최대 100개) | `200 OK` / `401` / `502` |
 | `GET` | `/api/v1/github/repos/{owner}/{name}/items` | 레포의 Issue와 PR 목록 (최근 수정순 최대 100개) | `200 OK` / `400` / `401` / `404` / `502` |
+| `GET` | `/api/v1/repo-pages` | 생성된 공유 레포 페이지 목록 조회 (`gh_session` 필요) | `200 OK` / `401` |
+| `POST` | `/api/v1/repo-pages` | 새 공유 레포 페이지 생성 (`id`, `emoji`, `description`, `env`, `gh_session` 필요) | `201 Created` / `400` / `401` / `409` / `413` |
+| `GET` | `/api/v1/workspace/repos` | 현재 GitHub 계정의 워크스페이스 레포 페이지 목록 조회 (`gh_session` 필요) | `200 OK` / `401` |
+| `PUT` | `/api/v1/workspace/repos/{owner}/{name}` | 기존 레포 페이지를 내 워크스페이스에 멱등 추가 (`gh_session` 필요) | `204 No Content` / `400` / `401` / `404` |
+| `DELETE` | `/api/v1/workspace/repos/{owner}/{name}` | 내 워크스페이스에서 레포 멱등 제거 (공유 페이지 유지, `gh_session` 필요) | `204 No Content` / `400` / `401` |
 
 ### 환경변수
 
@@ -188,4 +193,4 @@ type Store interface {
 | `DB_PATH` | 선택 (기본 `/tmp/data/postmortem.db`) | SQLite 파일 경로 (`:memory:` 허용) |
 | `JWT_SECRET` | **필수** | HS256 JWT 서명 시크릿 (32바이트 이상, 공백·제어문자 불가; 미설정 시 Fail-Fast) |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | 선택 (쌍으로 설정) | 서버 시작 시 초기 관리자(`role: "admin"`) 1회 자동 생성 (기존 계정 존재 시 덮어쓰지 않음) |
-| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 선택 (쌍으로 설정) | GitHub OAuth App 자격 증명 (미설정 시 `/api/v1/github/*` 비활성화) |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | 선택 (쌍으로 설정) | GitHub OAuth App 자격 증명 (미설정 시 `/api/v1/github/*` 비활성화, `/api/v1/repo-pages`·`/api/v1/workspace/repos*`는 `gh_session` 미발급으로 `401` 반환) |

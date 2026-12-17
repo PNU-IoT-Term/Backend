@@ -68,7 +68,7 @@ func (c *spyCloser) count() int {
 
 func TestHealthzEndpoint(t *testing.T) {
 	t.Run("GET /healthz returns 200 OK JSON", func(t *testing.T) {
-		mux := newMux(testStore(t), nil, nil, testLogger())
+		mux := newMux(testStore(t), nil, nil, nil, testLogger())
 		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -87,7 +87,7 @@ func TestHealthzEndpoint(t *testing.T) {
 	t.Run("HEAD /healthz returns 200 OK with empty body and no warnings", func(t *testing.T) {
 		var logBuf bytes.Buffer
 		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
-		mux := newMux(testStore(t), nil, nil, logger)
+		mux := newMux(testStore(t), nil, nil, nil, logger)
 
 		req := httptest.NewRequest(http.MethodHead, "/healthz", nil)
 		rec := httptest.NewRecorder()
@@ -108,7 +108,7 @@ func TestHealthzEndpoint(t *testing.T) {
 	})
 
 	t.Run("POST /healthz returns 405 Method Not Allowed", func(t *testing.T) {
-		mux := newMux(testStore(t), nil, nil, testLogger())
+		mux := newMux(testStore(t), nil, nil, nil, testLogger())
 		req := httptest.NewRequest(http.MethodPost, "/healthz", nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -120,7 +120,7 @@ func TestHealthzEndpoint(t *testing.T) {
 }
 
 func TestNewMuxRegistersAPIRoutes(t *testing.T) {
-	mux := newMux(testStore(t), nil, nil, testLogger())
+	mux := newMux(testStore(t), nil, nil, nil, testLogger())
 
 	for _, path := range []string{"/readyz", "/api/v1/tags"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -142,7 +142,7 @@ func TestNewMuxGitHubRoutes(t *testing.T) {
 	}
 
 	t.Run("non-nil GitHubAuth registers routes", func(t *testing.T) {
-		mux := newMux(testStore(t), nil, api.NewGitHubAuth("id", "secret", testLogger()), testLogger())
+		mux := newMux(testStore(t), nil, api.NewGitHubAuth("id", "secret", testLogger()), nil, testLogger())
 		for _, r := range routes {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
@@ -153,7 +153,7 @@ func TestNewMuxGitHubRoutes(t *testing.T) {
 	})
 
 	t.Run("nil GitHubAuth leaves routes unregistered", func(t *testing.T) {
-		mux := newMux(testStore(t), nil, nil, testLogger())
+		mux := newMux(testStore(t), nil, nil, nil, testLogger())
 		for _, r := range routes {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
@@ -190,7 +190,7 @@ func TestNewMuxAuthRoutes(t *testing.T) {
 	}
 
 	t.Run("non-nil AuthHandler registers routes", func(t *testing.T) {
-		mux := newMux(s, authH, nil, testLogger())
+		mux := newMux(s, authH, nil, nil, testLogger())
 		for _, r := range routes {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
@@ -201,13 +201,144 @@ func TestNewMuxAuthRoutes(t *testing.T) {
 	})
 
 	t.Run("nil AuthHandler leaves routes unregistered", func(t *testing.T) {
-		mux := newMux(s, nil, nil, testLogger())
+		mux := newMux(s, nil, nil, nil, testLogger())
 		for _, r := range routes {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
 			if rec.Code != http.StatusNotFound {
 				t.Errorf("%s %s status = %d, want 404", r.method, r.path, rec.Code)
 			}
+		}
+	})
+}
+
+type staticGitHubSession string
+
+func (s staticGitHubSession) SessionLogin(_ *http.Request) (string, bool) {
+	if s == "" {
+		return "", false
+	}
+	return string(s), true
+}
+
+func TestNewMuxRepoRoutesAndSQLiteEndToEnd(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "repos-e2e.db")
+	s, err := sqlite.Open(t.Context(), dbPath)
+	if err != nil {
+		t.Fatalf("open test store: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	routes := []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/repo-pages"},
+		{http.MethodPost, "/api/v1/repo-pages"},
+		{http.MethodGet, "/api/v1/workspace/repos"},
+		{http.MethodPut, "/api/v1/workspace/repos/org/repo"},
+		{http.MethodDelete, "/api/v1/workspace/repos/org/repo"},
+	}
+
+	t.Run("non-nil RepoHandler without active GitHubAuth returns 401 on all routes", func(t *testing.T) {
+		var nilGH *api.GitHubAuth
+		for _, tc := range []struct {
+			name     string
+			sessions api.GitHubSessionResolver
+		}{
+			{name: "typed_nil_github_auth", sessions: nilGH},
+			{name: "untyped_nil_resolver", sessions: nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				repoH := api.NewRepoHandler(s, tc.sessions, testLogger())
+				mux := newMux(s, nil, nil, repoH, testLogger())
+
+				for _, r := range routes {
+					rec := httptest.NewRecorder()
+					mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
+					if rec.Code != http.StatusUnauthorized {
+						t.Errorf("%s %s status = %d, want 401", r.method, r.path, rec.Code)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("nil RepoHandler leaves routes unregistered", func(t *testing.T) {
+		mux := newMux(s, nil, nil, nil, testLogger())
+		for _, r := range routes {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("%s %s status = %d, want 404", r.method, r.path, rec.Code)
+			}
+		}
+	})
+
+	t.Run("end-to-end repo page and workspace flow against real SQLite", func(t *testing.T) {
+		repoH := api.NewRepoHandler(s, staticGitHubSession("alice"), testLogger())
+		mux := newMux(s, nil, nil, repoH, testLogger())
+
+		// Create repo page
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(
+			http.MethodPost,
+			"/api/v1/repo-pages",
+			strings.NewReader(`{"id":"PNU-IoT-Term/Frontend","emoji":"🖥️","description":"프론트","env":["React 18","Vite"]}`),
+		))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("POST /api/v1/repo-pages status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
+		}
+		var created domain.RepoPage
+		if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+			t.Fatalf("unmarshal created repo page: %v", err)
+		}
+		if created.ID != "PNU-IoT-Term/Frontend" || created.Emoji != "🖥️" || created.Description != "프론트" || !slices.Equal(created.Env, []string{"React 18", "Vite"}) {
+			t.Fatalf("unexpected created repo page: %+v", created)
+		}
+
+		// Add to workspace
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/workspace/repos/PNU-IoT-Term/Frontend", nil))
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("PUT workspace status = %d, want 204", rec.Code)
+		}
+
+		// List workspace and verify round-tripped fields
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/workspace/repos", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET workspace status = %d, want 200", rec.Code)
+		}
+		var ws []domain.RepoPage
+		if err := json.Unmarshal(rec.Body.Bytes(), &ws); err != nil {
+			t.Fatalf("unmarshal workspace: %v", err)
+		}
+		if len(ws) != 1 || ws[0].ID != "PNU-IoT-Term/Frontend" || ws[0].Emoji != "🖥️" || ws[0].Description != "프론트" || !slices.Equal(ws[0].Env, []string{"React 18", "Vite"}) {
+			t.Fatalf("workspace = %+v, want round-tripped Frontend page", ws)
+		}
+
+		// Remove from workspace empties workspace while keeping shared page
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/workspace/repos/PNU-IoT-Term/Frontend", nil))
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("DELETE workspace status = %d, want 204", rec.Code)
+		}
+
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/workspace/repos", nil))
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+			t.Fatalf("GET workspace after delete status=%d body=%q, want 200 []", rec.Code, rec.Body.String())
+		}
+
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/repo-pages", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET repo-pages status = %d, want 200", rec.Code)
+		}
+		var pages []domain.RepoPage
+		if err := json.Unmarshal(rec.Body.Bytes(), &pages); err != nil {
+			t.Fatalf("unmarshal repo-pages: %v", err)
+		}
+		if len(pages) != 1 || pages[0].ID != "PNU-IoT-Term/Frontend" {
+			t.Fatalf("repo-pages after workspace delete = %+v, want 1 page", pages)
 		}
 	})
 }
@@ -243,7 +374,7 @@ func TestSeedAdminIdempotentAndLoginWorks(t *testing.T) {
 		t.Fatalf("seedAdmin logs leaked password: %s", logBuf.String())
 	}
 
-	mux := newMux(s, api.NewAuthHandler(s, jwtCodec, hasher, testLogger()), nil, testLogger())
+	mux := newMux(s, api.NewAuthHandler(s, jwtCodec, hasher, testLogger()), nil, nil, testLogger())
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"admin@example.com","password":"InitialAdmin1!"}`)))
 	if rec.Code != http.StatusOK {
@@ -272,7 +403,7 @@ func TestSeedAdminIdempotentAndLoginWorks(t *testing.T) {
 }
 
 func TestNewServerConfig(t *testing.T) {
-	srv := newServer(testStore(t), nil, nil, ":8080", testLogger())
+	srv := newServer(testStore(t), nil, nil, nil, ":8080", testLogger())
 
 	if srv.Addr != ":8080" {
 		t.Errorf("Addr = %q, want %q", srv.Addr, ":8080")
@@ -305,7 +436,7 @@ func TestServeGracefulShutdownClosesStore(t *testing.T) {
 	}
 
 	logger := testLogger()
-	srv := newServer(testStore(t), nil, nil, ln.Addr().String(), logger)
+	srv := newServer(testStore(t), nil, nil, nil, ln.Addr().String(), logger)
 	closer := &spyCloser{}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -396,7 +527,7 @@ func TestServeGracefulShutdownOrdersDrainBeforeStoreClose(t *testing.T) {
 	}
 
 	logger := testLogger()
-	srv := newServer(testStore(t), nil, nil, ln.Addr().String(), logger)
+	srv := newServer(testStore(t), nil, nil, nil, ln.Addr().String(), logger)
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(startedCh)
 		<-releaseCh
@@ -520,7 +651,7 @@ func TestServeForceClosesOnShutdownTimeoutAndClosesStore(t *testing.T) {
 
 	closer := &spyCloser{}
 	logger := testLogger()
-	srv := newServer(testStore(t), nil, nil, ln.Addr().String(), logger)
+	srv := newServer(testStore(t), nil, nil, nil, ln.Addr().String(), logger)
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(startedCh)
 		<-releaseCh
@@ -592,7 +723,7 @@ func TestServePropagatesServeAndCloseErrors(t *testing.T) {
 	serveSentinel := errors.New("accept failed")
 	closeSentinel := errors.New("close failed")
 	logger := testLogger()
-	srv := newServer(testStore(t), nil, nil, "127.0.0.1:0", logger)
+	srv := newServer(testStore(t), nil, nil, nil, "127.0.0.1:0", logger)
 	closer := &spyCloser{err: closeSentinel}
 
 	err := serve(context.Background(), srv, failingListener{err: serveSentinel}, closer, shutdownTimeout, logger)
