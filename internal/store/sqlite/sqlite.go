@@ -54,6 +54,17 @@ CREATE INDEX IF NOT EXISTS idx_documents_updated_at
 
 CREATE INDEX IF NOT EXISTS idx_document_tags_tag_id
 	ON document_tags (tag_id, document_id);
+
+CREATE TABLE IF NOT EXISTS users (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	email         TEXT NOT NULL UNIQUE,
+	name          TEXT NOT NULL,
+	password_hash TEXT NOT NULL,
+	role          TEXT NOT NULL CHECK (role IN ('member', 'admin')),
+	provider      TEXT NOT NULL DEFAULT 'email',
+	created_at    TEXT NOT NULL,
+	updated_at    TEXT NOT NULL
+);
 `
 
 // Compile-time assertion that *Store satisfies api.Store.
