@@ -196,6 +196,44 @@ func (s *Store) EnsureAdminUser(ctx context.Context, email, name, passwordHash s
 	return affected > 0, nil
 }
 
+// EnsureGitHubUser returns the account of a GitHub user, creating it on first login.
+// An existing account is returned unchanged, so a renamed profile survives later logins.
+func (s *Store) EnsureGitHubUser(ctx context.Context, githubID int64, login string) (domain.User, error) {
+	validated, err := domain.NewGitHubUser(githubID, login)
+	if err != nil {
+		return domain.User{}, err
+	}
+
+	nowStr := time.Now().UTC().Round(0).Format(timestampLayout)
+	if _, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO users (email, name, password_hash, role, provider, created_at, updated_at)
+		 VALUES (?, ?, '', ?, ?, ?, ?)
+		 ON CONFLICT(email) DO NOTHING`,
+		validated.Email,
+		validated.Name,
+		string(validated.Role),
+		validated.Provider,
+		nowStr,
+		nowStr,
+	); err != nil {
+		return domain.User{}, fmt.Errorf("ensure github user: %w", err)
+	}
+
+	row := s.db.QueryRowContext(
+		ctx,
+		`SELECT id, email, name, password_hash, role, provider, created_at, updated_at
+		 FROM users
+		 WHERE email = ?`,
+		validated.Email,
+	)
+	user, err := scanUser(row)
+	if err != nil {
+		return domain.User{}, fmt.Errorf("query github user: %w", err)
+	}
+	return user, nil
+}
+
 func scanUser(row *sql.Row) (domain.User, error) {
 	var (
 		user       domain.User
