@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -18,8 +19,12 @@ import (
 	"time"
 
 	"github.com/PNU-IoT-Term/Backend/internal/api"
+	"github.com/PNU-IoT-Term/Backend/internal/auth"
+	"github.com/PNU-IoT-Term/Backend/internal/domain"
 	"github.com/PNU-IoT-Term/Backend/internal/store/sqlite"
 )
+
+const testJWTSecret = "0123456789abcdef0123456789abcdef"
 
 func testLogger() *slog.Logger {
 	return slog.New(slog.NewJSONHandler(io.Discard, nil))
@@ -63,7 +68,7 @@ func (c *spyCloser) count() int {
 
 func TestHealthzEndpoint(t *testing.T) {
 	t.Run("GET /healthz returns 200 OK JSON", func(t *testing.T) {
-		mux := newMux(testStore(t), nil, testLogger())
+		mux := newMux(testStore(t), nil, nil, testLogger())
 		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -82,7 +87,7 @@ func TestHealthzEndpoint(t *testing.T) {
 	t.Run("HEAD /healthz returns 200 OK with empty body and no warnings", func(t *testing.T) {
 		var logBuf bytes.Buffer
 		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
-		mux := newMux(testStore(t), nil, logger)
+		mux := newMux(testStore(t), nil, nil, logger)
 
 		req := httptest.NewRequest(http.MethodHead, "/healthz", nil)
 		rec := httptest.NewRecorder()
@@ -103,7 +108,7 @@ func TestHealthzEndpoint(t *testing.T) {
 	})
 
 	t.Run("POST /healthz returns 405 Method Not Allowed", func(t *testing.T) {
-		mux := newMux(testStore(t), nil, testLogger())
+		mux := newMux(testStore(t), nil, nil, testLogger())
 		req := httptest.NewRequest(http.MethodPost, "/healthz", nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -115,7 +120,7 @@ func TestHealthzEndpoint(t *testing.T) {
 }
 
 func TestNewMuxRegistersAPIRoutes(t *testing.T) {
-	mux := newMux(testStore(t), nil, testLogger())
+	mux := newMux(testStore(t), nil, nil, testLogger())
 
 	for _, path := range []string{"/readyz", "/api/v1/tags"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -137,7 +142,7 @@ func TestNewMuxGitHubRoutes(t *testing.T) {
 	}
 
 	t.Run("non-nil GitHubAuth registers routes", func(t *testing.T) {
-		mux := newMux(testStore(t), api.NewGitHubAuth("id", "secret", testLogger()), testLogger())
+		mux := newMux(testStore(t), nil, api.NewGitHubAuth("id", "secret", testLogger()), testLogger())
 		for _, r := range routes {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
@@ -148,7 +153,7 @@ func TestNewMuxGitHubRoutes(t *testing.T) {
 	})
 
 	t.Run("nil GitHubAuth leaves routes unregistered", func(t *testing.T) {
-		mux := newMux(testStore(t), nil, testLogger())
+		mux := newMux(testStore(t), nil, nil, testLogger())
 		for _, r := range routes {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
@@ -159,8 +164,115 @@ func TestNewMuxGitHubRoutes(t *testing.T) {
 	})
 }
 
+func TestNewMuxAuthRoutes(t *testing.T) {
+	s, err := sqlite.Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatalf("open test store: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	jwtCodec, err := auth.NewHS256([]byte(testJWTSecret), auth.DefaultTokenTTL)
+	if err != nil {
+		t.Fatalf("NewHS256 failed: %v", err)
+	}
+	hasher, err := auth.NewPasswordHasher(auth.MinPBKDF2Iterations)
+	if err != nil {
+		t.Fatalf("NewPasswordHasher failed: %v", err)
+	}
+	authH := api.NewAuthHandler(s, jwtCodec, hasher, testLogger())
+
+	routes := []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/auth/signup"},
+		{http.MethodPost, "/api/v1/auth/login"},
+		{http.MethodPost, "/api/v1/auth/logout"},
+		{http.MethodGet, "/api/v1/auth/me"},
+		{http.MethodPatch, "/api/v1/auth/me"},
+	}
+
+	t.Run("non-nil AuthHandler registers routes", func(t *testing.T) {
+		mux := newMux(s, authH, nil, testLogger())
+		for _, r := range routes {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
+			if rec.Code == http.StatusNotFound || rec.Code == http.StatusMethodNotAllowed {
+				t.Errorf("%s %s status = %d, want route registered", r.method, r.path, rec.Code)
+			}
+		}
+	})
+
+	t.Run("nil AuthHandler leaves routes unregistered", func(t *testing.T) {
+		mux := newMux(s, nil, nil, testLogger())
+		for _, r := range routes {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("%s %s status = %d, want 404", r.method, r.path, rec.Code)
+			}
+		}
+	})
+}
+
+func TestSeedAdminIdempotentAndLoginWorks(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "admin.db")
+	s, err := sqlite.Open(t.Context(), dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	hasher, err := auth.NewPasswordHasher(auth.MinPBKDF2Iterations)
+	if err != nil {
+		t.Fatalf("NewPasswordHasher: %v", err)
+	}
+	jwtCodec, err := auth.NewHS256([]byte(testJWTSecret), auth.DefaultTokenTTL)
+	if err != nil {
+		t.Fatalf("NewHS256: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+
+	if err := seedAdmin(t.Context(), s, hasher, "admin@example.com", "InitialAdmin1!", logger); err != nil {
+		t.Fatalf("first seedAdmin() failed: %v", err)
+	}
+	// Second startup with a different password must not overwrite the existing admin account.
+	if err := seedAdmin(t.Context(), s, hasher, "admin@example.com", "AnotherAdmin2!", logger); err != nil {
+		t.Fatalf("second seedAdmin() failed: %v", err)
+	}
+	if strings.Contains(logBuf.String(), "InitialAdmin1!") || strings.Contains(logBuf.String(), "AnotherAdmin2!") {
+		t.Fatalf("seedAdmin logs leaked password: %s", logBuf.String())
+	}
+
+	mux := newMux(s, api.NewAuthHandler(s, jwtCodec, hasher, testLogger()), nil, testLogger())
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"admin@example.com","password":"InitialAdmin1!"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("seeded admin login status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	var got domain.User
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal login response: %v", err)
+	}
+	if got.Role != domain.RoleAdmin || got.Name != defaultAdminName {
+		t.Fatalf("unexpected seeded admin: %+v", got)
+	}
+
+	recWrong := httptest.NewRecorder()
+	mux.ServeHTTP(recWrong, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"admin@example.com","password":"AnotherAdmin2!"}`)))
+	if recWrong.Code != http.StatusUnauthorized {
+		t.Fatalf("second password login status = %d, want 401", recWrong.Code)
+	}
+
+	// Cancelled context fails fast without hashing.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := seedAdmin(canceledCtx, s, hasher, "admin2@example.com", "InitialAdmin1!", logger); !errors.Is(err, context.Canceled) {
+		t.Fatalf("seedAdmin(canceled) error = %v, want context.Canceled", err)
+	}
+}
+
 func TestNewServerConfig(t *testing.T) {
-	srv := newServer(testStore(t), nil, ":8080", testLogger())
+	srv := newServer(testStore(t), nil, nil, ":8080", testLogger())
 
 	if srv.Addr != ":8080" {
 		t.Errorf("Addr = %q, want %q", srv.Addr, ":8080")
@@ -193,7 +305,7 @@ func TestServeGracefulShutdownClosesStore(t *testing.T) {
 	}
 
 	logger := testLogger()
-	srv := newServer(testStore(t), nil, ln.Addr().String(), logger)
+	srv := newServer(testStore(t), nil, nil, ln.Addr().String(), logger)
 	closer := &spyCloser{}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -284,7 +396,7 @@ func TestServeGracefulShutdownOrdersDrainBeforeStoreClose(t *testing.T) {
 	}
 
 	logger := testLogger()
-	srv := newServer(testStore(t), nil, ln.Addr().String(), logger)
+	srv := newServer(testStore(t), nil, nil, ln.Addr().String(), logger)
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(startedCh)
 		<-releaseCh
@@ -408,7 +520,7 @@ func TestServeForceClosesOnShutdownTimeoutAndClosesStore(t *testing.T) {
 
 	closer := &spyCloser{}
 	logger := testLogger()
-	srv := newServer(testStore(t), nil, ln.Addr().String(), logger)
+	srv := newServer(testStore(t), nil, nil, ln.Addr().String(), logger)
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(startedCh)
 		<-releaseCh
@@ -480,7 +592,7 @@ func TestServePropagatesServeAndCloseErrors(t *testing.T) {
 	serveSentinel := errors.New("accept failed")
 	closeSentinel := errors.New("close failed")
 	logger := testLogger()
-	srv := newServer(testStore(t), nil, "127.0.0.1:0", logger)
+	srv := newServer(testStore(t), nil, nil, "127.0.0.1:0", logger)
 	closer := &spyCloser{err: closeSentinel}
 
 	err := serve(context.Background(), srv, failingListener{err: serveSentinel}, closer, shutdownTimeout, logger)
@@ -496,12 +608,32 @@ func TestServePropagatesServeAndCloseErrors(t *testing.T) {
 }
 
 func TestRunFailsFastOnInvalidConfigStoreAndListen(t *testing.T) {
-	t.Run("invalid PORT fails fast", func(t *testing.T) {
+	t.Run("missing JWT_SECRET fails fast", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		dbPath := filepath.Join(t.TempDir(), "postmortem.db")
 		lookup := func(key string) (string, bool) {
-			if key == "PORT" {
-				return "invalid", true
+			if key == "DB_PATH" {
+				return dbPath, true
 			}
 			return "", false
+		}
+		err := run(ctx, lookup, testLogger())
+		if err == nil || !strings.Contains(err.Error(), "JWT_SECRET") {
+			t.Fatalf("run() error = %v, want JWT_SECRET error", err)
+		}
+	})
+
+	t.Run("invalid PORT fails fast", func(t *testing.T) {
+		lookup := func(key string) (string, bool) {
+			switch key {
+			case "PORT":
+				return "invalid", true
+			case "JWT_SECRET":
+				return testJWTSecret, true
+			default:
+				return "", false
+			}
 		}
 		err := run(context.Background(), lookup, testLogger())
 		if err == nil || !strings.Contains(err.Error(), "PORT") {
@@ -511,10 +643,14 @@ func TestRunFailsFastOnInvalidConfigStoreAndListen(t *testing.T) {
 
 	t.Run("invalid DB_PATH fails fast", func(t *testing.T) {
 		lookup := func(key string) (string, bool) {
-			if key == "DB_PATH" {
+			switch key {
+			case "DB_PATH":
 				return "/tmp/data/", true
+			case "JWT_SECRET":
+				return testJWTSecret, true
+			default:
+				return "", false
 			}
-			return "", false
 		}
 		err := run(context.Background(), lookup, testLogger())
 		if err == nil || !strings.Contains(err.Error(), "DB_PATH") {
@@ -525,10 +661,14 @@ func TestRunFailsFastOnInvalidConfigStoreAndListen(t *testing.T) {
 	t.Run("canceled context before sqlite open fails fast", func(t *testing.T) {
 		dbPath := filepath.Join(t.TempDir(), "postmortem.db")
 		lookup := func(key string) (string, bool) {
-			if key == "DB_PATH" {
+			switch key {
+			case "DB_PATH":
 				return dbPath, true
+			case "JWT_SECRET":
+				return testJWTSecret, true
+			default:
+				return "", false
 			}
-			return "", false
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -555,6 +695,8 @@ func TestRunFailsFastOnInvalidConfigStoreAndListen(t *testing.T) {
 				return strconv.Itoa(port), true
 			case "DB_PATH":
 				return dbPath, true
+			case "JWT_SECRET":
+				return testJWTSecret, true
 			default:
 				return "", false
 			}

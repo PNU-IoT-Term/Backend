@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/PNU-IoT-Term/Backend/internal/api"
+	"github.com/PNU-IoT-Term/Backend/internal/auth"
 	"github.com/PNU-IoT-Term/Backend/internal/config"
 	"github.com/PNU-IoT-Term/Backend/internal/store/sqlite"
 )
@@ -26,6 +27,7 @@ const (
 	idleTimeout       = 60 * time.Second
 	shutdownTimeout   = 10 * time.Second
 	healthzResponse   = `{"status":"ok"}`
+	defaultAdminName  = "관리자"
 )
 
 func main() {
@@ -46,11 +48,29 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), logger *slo
 		return err
 	}
 
+	jwtCodec, err := auth.NewHS256([]byte(cfg.JWTSecret), auth.DefaultTokenTTL)
+	if err != nil {
+		return fmt.Errorf("init jwt signer: %w", err)
+	}
+	hasher, err := auth.NewPasswordHasher(auth.DefaultPBKDF2Iterations)
+	if err != nil {
+		return fmt.Errorf("init password hasher: %w", err)
+	}
+
 	openCtx, openCancel := context.WithTimeout(ctx, dbOpenTimeout)
 	store, err := sqlite.Open(openCtx, cfg.DBPath)
 	openCancel()
 	if err != nil {
 		return err
+	}
+
+	if cfg.AdminEmail != "" {
+		seedCtx, seedCancel := context.WithTimeout(ctx, dbOpenTimeout)
+		seedErr := seedAdmin(seedCtx, store, hasher, cfg.AdminEmail, cfg.AdminPassword, logger)
+		seedCancel()
+		if seedErr != nil {
+			return errors.Join(seedErr, closeStore(store, logger))
+		}
 	}
 
 	addr := fmt.Sprintf(":%d", cfg.Port)
@@ -60,6 +80,8 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), logger *slo
 		return errors.Join(fmt.Errorf("listen on %s: %w", addr, err), closeStore(store, logger))
 	}
 
+	authH := api.NewAuthHandler(store, jwtCodec, hasher, logger)
+
 	var gh *api.GitHubAuth
 	if cfg.GitHubClientID != "" {
 		gh = api.NewGitHubAuth(cfg.GitHubClientID, cfg.GitHubClientSecret, logger)
@@ -67,12 +89,39 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), logger *slo
 		logger.Warn("GITHUB_CLIENT_ID not set, github account linking disabled")
 	}
 
-	srv := newServer(store, gh, addr, logger)
+	srv := newServer(store, authH, gh, addr, logger)
 	return serve(ctx, srv, ln, store, shutdownTimeout, logger)
 }
 
-// newMux builds the router; gh may be nil to leave the GitHub routes unregistered.
-func newMux(s api.Store, gh *api.GitHubAuth, logger *slog.Logger) *http.ServeMux {
+func seedAdmin(
+	ctx context.Context,
+	store *sqlite.Store,
+	hasher *auth.PasswordHasher,
+	email string,
+	password string,
+	logger *slog.Logger,
+) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("seed initial admin user: %w", err)
+	}
+	pwHash, err := hasher.Hash(password)
+	if err != nil {
+		return fmt.Errorf("hash initial admin password: %w", err)
+	}
+	created, err := store.EnsureAdminUser(ctx, email, defaultAdminName, pwHash)
+	if err != nil {
+		return fmt.Errorf("seed initial admin user: %w", err)
+	}
+	if created {
+		logger.Info("initial admin user seeded", slog.String("email", email))
+	} else {
+		logger.Info("initial admin user already exists, skipping seed", slog.String("email", email))
+	}
+	return nil
+}
+
+// newMux builds the router; authH and gh may be nil to leave their routes unregistered.
+func newMux(s api.Store, authH *api.AuthHandler, gh *api.GitHubAuth, logger *slog.Logger) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -86,16 +135,19 @@ func newMux(s api.Store, gh *api.GitHubAuth, logger *slog.Logger) *http.ServeMux
 	})
 
 	api.Register(mux, s, logger)
+	if authH != nil {
+		authH.Register(mux)
+	}
 	if gh != nil {
 		gh.Register(mux)
 	}
 	return mux
 }
 
-func newServer(s api.Store, gh *api.GitHubAuth, addr string, logger *slog.Logger) *http.Server {
+func newServer(s api.Store, authH *api.AuthHandler, gh *api.GitHubAuth, addr string, logger *slog.Logger) *http.Server {
 	return &http.Server{
 		Addr:              addr,
-		Handler:           newMux(s, gh, logger),
+		Handler:           newMux(s, authH, gh, logger),
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
