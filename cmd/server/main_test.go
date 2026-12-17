@@ -68,7 +68,7 @@ func (c *spyCloser) count() int {
 
 func TestHealthzEndpoint(t *testing.T) {
 	t.Run("GET /healthz returns 200 OK JSON", func(t *testing.T) {
-		mux := newMux(testStore(t), nil, nil, nil, testLogger())
+		mux := newMux(testStore(t), nil, nil, nil, nil, testLogger())
 		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -87,7 +87,7 @@ func TestHealthzEndpoint(t *testing.T) {
 	t.Run("HEAD /healthz returns 200 OK with empty body and no warnings", func(t *testing.T) {
 		var logBuf bytes.Buffer
 		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
-		mux := newMux(testStore(t), nil, nil, nil, logger)
+		mux := newMux(testStore(t), nil, nil, nil, nil, logger)
 
 		req := httptest.NewRequest(http.MethodHead, "/healthz", nil)
 		rec := httptest.NewRecorder()
@@ -108,7 +108,7 @@ func TestHealthzEndpoint(t *testing.T) {
 	})
 
 	t.Run("POST /healthz returns 405 Method Not Allowed", func(t *testing.T) {
-		mux := newMux(testStore(t), nil, nil, nil, testLogger())
+		mux := newMux(testStore(t), nil, nil, nil, nil, testLogger())
 		req := httptest.NewRequest(http.MethodPost, "/healthz", nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
@@ -120,7 +120,7 @@ func TestHealthzEndpoint(t *testing.T) {
 }
 
 func TestNewMuxRegistersAPIRoutes(t *testing.T) {
-	mux := newMux(testStore(t), nil, nil, nil, testLogger())
+	mux := newMux(testStore(t), nil, nil, nil, nil, testLogger())
 
 	for _, path := range []string{"/readyz", "/api/v1/tags"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -142,7 +142,7 @@ func TestNewMuxGitHubRoutes(t *testing.T) {
 	}
 
 	t.Run("non-nil GitHubAuth registers routes", func(t *testing.T) {
-		mux := newMux(testStore(t), nil, api.NewGitHubAuth("id", "secret", nil, testLogger()), nil, testLogger())
+		mux := newMux(testStore(t), nil, api.NewGitHubAuth("id", "secret", nil, testLogger()), nil, nil, testLogger())
 		for _, r := range routes {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
@@ -153,7 +153,7 @@ func TestNewMuxGitHubRoutes(t *testing.T) {
 	})
 
 	t.Run("nil GitHubAuth leaves routes unregistered", func(t *testing.T) {
-		mux := newMux(testStore(t), nil, nil, nil, testLogger())
+		mux := newMux(testStore(t), nil, nil, nil, nil, testLogger())
 		for _, r := range routes {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
@@ -190,7 +190,7 @@ func TestNewMuxAuthRoutes(t *testing.T) {
 	}
 
 	t.Run("non-nil AuthHandler registers routes", func(t *testing.T) {
-		mux := newMux(s, authH, nil, nil, testLogger())
+		mux := newMux(s, authH, nil, nil, nil, testLogger())
 		for _, r := range routes {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
@@ -201,7 +201,7 @@ func TestNewMuxAuthRoutes(t *testing.T) {
 	})
 
 	t.Run("nil AuthHandler leaves routes unregistered", func(t *testing.T) {
-		mux := newMux(s, nil, nil, nil, testLogger())
+		mux := newMux(s, nil, nil, nil, nil, testLogger())
 		for _, r := range routes {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
@@ -248,7 +248,7 @@ func TestNewMuxRepoRoutesAndSQLiteEndToEnd(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				repoH := api.NewRepoHandler(s, tc.sessions, testLogger())
-				mux := newMux(s, nil, nil, repoH, testLogger())
+				mux := newMux(s, nil, nil, repoH, nil, testLogger())
 
 				for _, r := range routes {
 					rec := httptest.NewRecorder()
@@ -262,7 +262,7 @@ func TestNewMuxRepoRoutesAndSQLiteEndToEnd(t *testing.T) {
 	})
 
 	t.Run("nil RepoHandler leaves routes unregistered", func(t *testing.T) {
-		mux := newMux(s, nil, nil, nil, testLogger())
+		mux := newMux(s, nil, nil, nil, nil, testLogger())
 		for _, r := range routes {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(r.method, r.path, nil))
@@ -274,7 +274,7 @@ func TestNewMuxRepoRoutesAndSQLiteEndToEnd(t *testing.T) {
 
 	t.Run("end-to-end repo page and workspace flow against real SQLite", func(t *testing.T) {
 		repoH := api.NewRepoHandler(s, staticGitHubSession("alice"), testLogger())
-		mux := newMux(s, nil, nil, repoH, testLogger())
+		mux := newMux(s, nil, nil, repoH, nil, testLogger())
 
 		// Create repo page
 		rec := httptest.NewRecorder()
@@ -374,7 +374,7 @@ func TestSeedAdminIdempotentAndLoginWorks(t *testing.T) {
 		t.Fatalf("seedAdmin logs leaked password: %s", logBuf.String())
 	}
 
-	mux := newMux(s, api.NewAuthHandler(s, jwtCodec, hasher, testLogger()), nil, nil, testLogger())
+	mux := newMux(s, api.NewAuthHandler(s, jwtCodec, hasher, testLogger()), nil, nil, nil, testLogger())
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"admin@example.com","password":"InitialAdmin1!"}`)))
 	if rec.Code != http.StatusOK {
@@ -402,6 +402,38 @@ func TestSeedAdminIdempotentAndLoginWorks(t *testing.T) {
 	}
 }
 
+func TestNewMuxMetricsRoute(t *testing.T) {
+	t.Run("non-nil Metrics registers GET /metrics", func(t *testing.T) {
+		mux := newMux(testStore(t), nil, nil, nil, api.NewMetrics(), testLogger())
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /metrics status = %d, want 200", rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+			t.Fatalf("GET /metrics Content-Type = %q, want text/plain*", ct)
+		}
+		if !strings.Contains(rec.Body.String(), "go_goroutines ") {
+			t.Fatal("GET /metrics missing go_goroutines")
+		}
+
+		postRec := httptest.NewRecorder()
+		mux.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, "/metrics", nil))
+		if postRec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("POST /metrics status = %d, want 405", postRec.Code)
+		}
+	})
+
+	t.Run("nil Metrics leaves /metrics unregistered", func(t *testing.T) {
+		mux := newMux(testStore(t), nil, nil, nil, nil, testLogger())
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET /metrics status = %d, want 404", rec.Code)
+		}
+	})
+}
+
 func TestNewServerLogsRequestsAsJSON(t *testing.T) {
 	var logBuf bytes.Buffer
 	srv := newServer(testStore(t), nil, nil, nil, ":8080", slog.New(slog.NewJSONHandler(&logBuf, nil)))
@@ -413,6 +445,95 @@ func TestNewServerLogsRequestsAsJSON(t *testing.T) {
 	}
 	if line["path"] != "/api/v1/documents" || line["status"] != float64(http.StatusUnauthorized) {
 		t.Errorf("unexpected request log: %v", line)
+	}
+}
+
+func TestNewServerExposesAndRecordsMetrics(t *testing.T) {
+	var logBuf bytes.Buffer
+	srv := newServer(testStore(t), nil, nil, nil, ":8080", slog.New(slog.NewJSONHandler(&logBuf, nil)))
+
+	// Normal API requests + probes + invalid method on /metrics.
+	srv.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/tags", nil))
+	srv.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/documents", nil))
+	srv.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	srv.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/readyz", nil))
+
+	postMetricsRec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(postMetricsRec, httptest.NewRequest(http.MethodPost, "/metrics", nil))
+	if postMetricsRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /metrics status = %d, want 405", postMetricsRec.Code)
+	}
+
+	headMetricsRec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(headMetricsRec, httptest.NewRequest(http.MethodHead, "/metrics", nil))
+	if headMetricsRec.Code != http.StatusOK {
+		t.Fatalf("HEAD /metrics status = %d, want 200", headMetricsRec.Code)
+	}
+	if ct := headMetricsRec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Fatalf("HEAD /metrics Content-Type = %q, want text/plain*", ct)
+	}
+	if headMetricsRec.Body.Len() != 0 {
+		t.Fatalf("HEAD /metrics body length = %d, want 0", headMetricsRec.Body.Len())
+	}
+
+	// First GET /metrics scrape; a second scrape verifies the first GET /metrics itself was not recorded.
+	firstScrape := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(firstScrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if firstScrape.Code != http.StatusOK {
+		t.Fatalf("first GET /metrics status = %d, want 200", firstScrape.Code)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Fatalf("GET /metrics Content-Type = %q, want text/plain*", ct)
+	}
+
+	lines := strings.Split(rec.Body.String(), "\n")
+	for _, want := range []string{
+		`http_server_request_duration_seconds_count{method="GET",route="GET /api/v1/tags",status="200"} 1`,
+		`http_server_request_duration_seconds_count{method="GET",route="GET /api/v1/documents",status="401"} 1`,
+		`http_server_request_duration_seconds_count{method="POST",route="unmatched",status="405"} 1`,
+	} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("GET /metrics missing exact line %q", want)
+		}
+	}
+	if !strings.Contains(rec.Body.String(), "\ngo_goroutines ") && !strings.HasPrefix(rec.Body.String(), "go_goroutines ") {
+		t.Error("GET /metrics missing go_goroutines runtime metric")
+	}
+	for _, forbidden := range []string{"/healthz", "/readyz", `route="GET /metrics"`} {
+		if strings.Contains(rec.Body.String(), forbidden) {
+			t.Errorf("GET /metrics unexpectedly recorded quiet route %q", forbidden)
+		}
+	}
+
+	// Only the 3 non-quiet requests (/api/v1/tags, /api/v1/documents, POST /metrics) should be logged.
+	logLines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
+	wantLogs := []struct {
+		method string
+		path   string
+		status float64
+	}{
+		{method: http.MethodGet, path: "/api/v1/tags", status: http.StatusOK},
+		{method: http.MethodGet, path: "/api/v1/documents", status: http.StatusUnauthorized},
+		{method: http.MethodPost, path: "/metrics", status: http.StatusMethodNotAllowed},
+	}
+	if len(logLines) != len(wantLogs) {
+		t.Fatalf("logged %d lines, want %d:\n%s", len(logLines), len(wantLogs), logBuf.String())
+	}
+	for i, want := range wantLogs {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(logLines[i]), &entry); err != nil {
+			t.Fatalf("log line %d invalid JSON %q: %v", i, logLines[i], err)
+		}
+		if entry["method"] != want.method || entry["path"] != want.path || entry["status"] != want.status {
+			t.Errorf("log line %d = (%v, %v, %v), want (%s, %s, %.0f)",
+				i, entry["method"], entry["path"], entry["status"], want.method, want.path, want.status)
+		}
 	}
 }
 
