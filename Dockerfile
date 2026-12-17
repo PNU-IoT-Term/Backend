@@ -30,3 +30,6 @@ USER 1001:0
 
 # Exec form ensures the Go server runs as PID 1 and receives SIGTERM directly for graceful shutdown
 ENTRYPOINT ["/usr/local/bin/server"]
+
+# ubi-micro ships no CA bundle; the server needs one to call GitHub over HTTPS
+COPY --from=builder --chown=0:0 /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/pki/tls/certs/ca-bundle.crt
