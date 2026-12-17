@@ -31,7 +31,9 @@ func writeError(w http.ResponseWriter, logger *slog.Logger, err error) {
 	case errors.Is(err, domain.ErrValidation):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	default:
-		logger.Error("internal server error", slog.String("error", err.Error()))
+		logger.Error("internal server error",
+			slog.String("request_id", w.Header().Get(requestIDHeader)), // set by LogRequests
+			slog.String("error", err.Error()))
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
 	}
 }
